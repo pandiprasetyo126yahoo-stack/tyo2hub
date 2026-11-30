@@ -1,5 +1,5 @@
 -- ==============================================================================
--- TYO HUB V3 - MOUNT REHAT EDITION (AUTO TELEPORT PULAU TERPENCIL)
+-- TYO HUB V3 - MOUNT REHAT EDITION (SKIP FISHING ANIM + AUTO TELEPORT)
 -- ==============================================================================
 if not game:IsLoaded() then
 	game.Loaded:Wait()
@@ -36,6 +36,8 @@ getgenv().MountRehatConfig = {
 	ShowCoordHud = false,
 	-- Konfigurasi Fishing & Sell
 	AutoFishing = false,
+	SkipFishingAnim = true,
+	AnimSpeedMult = 25,
 	FishingMode = "Instant", -- "Instant", "Fast", "Legit"
 	BiteDelay = 0.25,
 	TapDelay = 0.1,
@@ -169,7 +171,7 @@ local function TeleportToSpotByName(spotName)
 end
 
 ------------------------------------------------------------------
--- FISHING & SELL ENGINE
+-- SKIP ANIMASI PANCING & FISHING ENGINE
 ------------------------------------------------------------------
 local function IsFishingTool(tool)
 	if not tool or not tool:IsA("Tool") then return false end
@@ -215,6 +217,54 @@ local function AutoEquipRodSafe()
 		end
 	end)
 end
+
+local function IsFishingAnimTrack(track)
+	if not track or not track.Animation then return false end
+	local animName = string.lower(track.Animation.Name or "")
+	local animId = string.lower(track.Animation.AnimationId or "")
+	if string.find(animName, "fish") or string.find(animName, "rod") or string.find(animName, "cast") or string.find(animName, "reel") or string.find(animName, "manc") then
+		return true
+	end
+	if string.find(animId, "fish") or string.find(animId, "rod") or string.find(animId, "cast") or string.find(animId, "reel") then
+		return true
+	end
+	return false
+end
+
+local function ApplySkipFishingAnimations()
+	if not getgenv().MountRehatConfig.SkipFishingAnim then return end
+	pcall(function()
+		local char = LocalPlayer.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		local animator = hum and hum:FindFirstChildOfClass("Animator")
+		if not animator then return end
+
+		local speedMult = math.clamp(tonumber(getgenv().MountRehatConfig.AnimSpeedMult) or 25, 2, 100)
+		local hasRodEquipped = GetEquippedRod() ~= nil
+
+		for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
+			if IsFishingAnimTrack(track) or (hasRodEquipped and track.Priority ~= Enum.AnimationPriority.Movement and track.Priority ~= Enum.AnimationPriority.Idle) then
+				pcall(function()
+					track:AdjustSpeed(speedMult)
+					if track.Length > 0 then
+						track.TimePosition = math.max(track.Length - 0.02, 0)
+					end
+				end)
+			end
+		end
+	end)
+end
+
+task.spawn(function()
+	while true do
+		if getgenv().MountRehatConfig.SkipFishingAnim and getgenv().MountRehatConfig.AutoFishing then
+			ApplySkipFishingAnimations()
+			task.wait(0.05)
+		else
+			task.wait(0.25)
+		end
+	end
+end)
 
 local function ScanFishingRemotesAndButtons()
 	print("========== [MOUNT REHAT SCANNER] ==========")
@@ -308,6 +358,8 @@ local function RunInstantLikeCycle(rod, isFast)
 		pcall(function() rod:Activate() end)
 	end
 
+	ApplySkipFishingAnimations()
+
 	if not isFast and target.NotifyClient and target.NotifyClient:IsA("RemoteEvent") then
 		local hooked = false
 		local conn = target.NotifyClient.OnClientEvent:Connect(function(actionType)
@@ -317,6 +369,7 @@ local function RunInstantLikeCycle(rod, isFast)
 		end)
 		local t0 = tick()
 		while not hooked and getgenv().MountRehatConfig.AutoFishing and (tick() - t0) < 3 do
+			ApplySkipFishingAnimations()
 			task.wait(0.03)
 		end
 		if conn then conn:Disconnect() end
@@ -330,6 +383,7 @@ local function RunInstantLikeCycle(rod, isFast)
 	if not target.MiniGame then
 		pcall(function() rod:Activate() end)
 	end
+	ApplySkipFishingAnimations()
 	task.wait(isFast and 0.08 or 0.15)
 end
 
@@ -355,6 +409,7 @@ local function StartMountRehatFishingLoop()
 				if rod then
 					pcall(function() rod:Activate() end)
 				end
+				ApplySkipFishingAnimations()
 				task.wait(math.max(tonumber(getgenv().MountRehatConfig.TapDelay) or 0.1, 0.08))
 			else
 				RunInstantLikeCycle(rod, mode == "Fast")
@@ -802,7 +857,7 @@ local function CreateTab(name)
 	page.Size = UDim2.new(1, 0, 1, 0)
 	page.BackgroundTransparency = 1
 	page.Visible = false
-	page.CanvasSize = UDim2.new(0, 0, 3.6, 0)
+	page.CanvasSize = UDim2.new(0, 0, 3.8, 0)
 	page.ScrollBarThickness = 3
 	page.ZIndex = 12
 
@@ -1006,6 +1061,15 @@ local mcbc = Instance.new("UICorner")
 mcbc.CornerRadius = UDim.new(0, 6)
 mcbc.Parent = ModeCycleBtn
 
+AddToggle(FishingTab, "Skip Animasi Pancing", true, function(v)
+	getgenv().MountRehatConfig.SkipFishingAnim = v
+end)
+
+AddInput(FishingTab, "Speed Animasi Skip (cth: 25)", getgenv().MountRehatConfig.AnimSpeedMult, function(txt)
+	local n = tonumber(txt)
+	if n then getgenv().MountRehatConfig.AnimSpeedMult = math.clamp(n, 2, 100) end
+end)
+
 local BiteInput = AddInput(FishingTab, "Bite / Fast Delay (detik, cth: 0.25)", getgenv().MountRehatConfig.BiteDelay, function(txt)
 	local n = tonumber(txt)
 	if n then getgenv().MountRehatConfig.BiteDelay = math.max(n, 0.08) end
@@ -1020,7 +1084,7 @@ local InstantPresetBtn = Instance.new("TextButton")
 InstantPresetBtn.Parent = FishingTab
 InstantPresetBtn.Size = UDim2.new(1, -5, 0, 34)
 InstantPresetBtn.BackgroundColor3 = Color3.fromRGB(80, 255, 200)
-InstantPresetBtn.Text = "🚀 Preset Instant (Instant + 0.25s + Fast Sell)"
+InstantPresetBtn.Text = "🚀 Preset Instant + Skip Anim"
 InstantPresetBtn.TextColor3 = Color3.fromRGB(12, 16, 26)
 InstantPresetBtn.Font = Enum.Font.GothamBold
 InstantPresetBtn.TextSize = 11
@@ -1032,6 +1096,8 @@ fpc.Parent = InstantPresetBtn
 InstantPresetBtn.MouseButton1Click:Connect(function()
 	modeIdx = 1
 	getgenv().MountRehatConfig.FishingMode = "Instant"
+	getgenv().MountRehatConfig.SkipFishingAnim = true
+	getgenv().MountRehatConfig.AnimSpeedMult = 25
 	getgenv().MountRehatConfig.BiteDelay = 0.25
 	getgenv().MountRehatConfig.TapDelay = 0.1
 	getgenv().MountRehatConfig.FastSellNoTp = true
@@ -1040,7 +1106,7 @@ InstantPresetBtn.MouseButton1Click:Connect(function()
 	TapInput.Text = "0.1"
 	InstantPresetBtn.Text = "✅ Preset Instant Aktif!"
 	task.wait(1)
-	InstantPresetBtn.Text = "🚀 Preset Instant (Instant + 0.25s + Fast Sell)"
+	InstantPresetBtn.Text = "🚀 Preset Instant + Skip Anim"
 	if getgenv().MountRehatConfig.AutoFishing then
 		StartMountRehatFishingLoop()
 	end
