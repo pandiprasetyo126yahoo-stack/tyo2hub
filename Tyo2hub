@@ -1,5 +1,5 @@
 -- ==============================================================================
--- TYO HUB V3 - MOUNT REHAT EDITION (HIDE ALL PLAYERS + PETS + CAUGHT FISH)
+-- TYO HUB V3 - MOUNT REHAT EDITION (AUTO SAVE ALL FITUR + ANTI-LAG FULL)
 -- ==============================================================================
 if not game:IsLoaded() then
 	game.Loaded:Wait()
@@ -13,6 +13,7 @@ getgenv().MountRehatHubLoaded = true
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local HttpService = game:GetService("HttpService")
 local VirtualUser = game:GetService("VirtualUser")
 local VirtualInputManager = pcall(function() return game:GetService("VirtualInputManager") end) and game:GetService("VirtualInputManager") or nil
 local CoreGui = game:GetService("CoreGui")
@@ -25,9 +26,10 @@ local LocalPlayer = Players.LocalPlayer
 local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
 
 ------------------------------------------------------------------
--- KONFIGURASI MOUNT REHAT (LEGIT + AUTO AKTIF + ANTI-LAG FULL)
+-- KONFIGURASI DEFAULT MOUNT REHAT
 ------------------------------------------------------------------
-getgenv().MountRehatConfig = {
+local DefaultConfig = {
+	AutoSaveAll = true,
 	AntiAFK = true,
 	AutoSummit = false,
 	SummitDelay = 0.45,
@@ -50,11 +52,9 @@ getgenv().MountRehatConfig = {
 	FastSellNoTp = false,
 	AutoSell = true,
 	SellIntervalMin = 3,
-	SellNpcCFrame = CFrame.new(-6466.4, 1280.4, -9710.4),
 	AutoExchangeFishToCore = true,
 	AutoTpToCoreExchange = false,
 	ExchangeFishIntervalMin = 3,
-	CoreExchangeCFrame = CFrame.new(-6820.4, 1285.4, -9333.3),
 	AutoFavoriteEvent = true,
 	AutoFavoriteForgottenBoss = true,
 	FavoriteIntervalSec = 1.5,
@@ -64,12 +64,121 @@ getgenv().MountRehatConfig = {
 	ForgottenBossKeywords = {
 		"forgotten", "boss", "astralune"
 	},
-	-- Konfigurasi Auto Teleport
+	-- Konfigurasi Auto Teleport & Player
 	AutoTpToSell = false,
 	AutoTp1Min = true,
 	AutoTpIntervalSec = 60,
-	SelectedTpName = "Spot Kolam Patung (-6804.2, -8901.9)"
+	SelectedTpName = "Spot Kolam Patung (-6804.2, -8901.9)",
+	WalkSpeed = 16
 }
+
+local function CloneTable(tbl)
+	local copy = {}
+	for k, v in pairs(tbl) do
+		if type(v) == "table" then
+			copy[k] = CloneTable(v)
+		else
+			copy[k] = v
+		end
+	end
+	return copy
+end
+
+getgenv().MountRehatConfig = CloneTable(DefaultConfig)
+getgenv().MountRehatConfig.SellNpcCFrame = CFrame.new(-6466.4, 1280.4, -9710.4)
+getgenv().MountRehatConfig.CoreExchangeCFrame = CFrame.new(-6820.4, 1285.4, -9333.3)
+
+------------------------------------------------------------------
+-- AUTO SAVE & LOAD ALL FITUR
+------------------------------------------------------------------
+local CONFIG_FILE_PATH = "MountRehatHub_AutoSave_" .. tostring(LocalPlayer.UserId or "Default") .. ".json"
+local ConfigSyncCallbacks = {}
+
+local function RegisterConfigSync(cb)
+	if type(cb) == "function" then
+		table.insert(ConfigSyncCallbacks, cb)
+	end
+end
+
+local function NotifyConfigSync()
+	for _, cb in ipairs(ConfigSyncCallbacks) do
+		pcall(cb)
+	end
+end
+
+local function SerializeCurrentConfig()
+	local cfg = getgenv().MountRehatConfig
+	local payload = {}
+	for key in pairs(DefaultConfig) do
+		local val = cfg[key]
+		if type(val) == "table" then
+			payload[key] = CloneTable(val)
+		elseif val ~= nil then
+			payload[key] = val
+		end
+	end
+	return payload
+end
+
+local function SaveAllFeaturesNow(forceWrite)
+	local cfg = getgenv().MountRehatConfig
+	if not cfg then return false end
+	if not forceWrite and cfg.AutoSaveAll == false then
+		return false
+	end
+
+	local ok = false
+	pcall(function()
+		local payload = SerializeCurrentConfig()
+		getgenv().MountRehatSavedCache = CloneTable(payload)
+		if writefile then
+			local encoded = HttpService:JSONEncode(payload)
+			writefile(CONFIG_FILE_PATH, encoded)
+			ok = true
+		else
+			ok = true
+		end
+	end)
+	return ok
+end
+
+local function ApplyLoadedConfigData(data)
+	if type(data) ~= "table" then return false end
+	local cfg = getgenv().MountRehatConfig
+	for key, defaultVal in pairs(DefaultConfig) do
+		if data[key] ~= nil then
+			if type(defaultVal) == "table" and type(data[key]) == "table" then
+				cfg[key] = CloneTable(data[key])
+			elseif type(defaultVal) == typeof(data[key]) then
+				cfg[key] = data[key]
+			end
+		end
+	end
+	return true
+end
+
+local function LoadAllFeaturesNow()
+	local loaded = false
+	pcall(function()
+		if isfile and readfile and isfile(CONFIG_FILE_PATH) then
+			local raw = readfile(CONFIG_FILE_PATH)
+			if type(raw) == "string" and raw ~= "" then
+				local decoded = HttpService:JSONDecode(raw)
+				if ApplyLoadedConfigData(decoded) then
+					loaded = true
+				end
+			end
+		end
+	end)
+
+	if not loaded and type(getgenv().MountRehatSavedCache) == "table" then
+		loaded = ApplyLoadedConfigData(getgenv().MountRehatSavedCache)
+	end
+
+	return loaded
+end
+
+LoadAllFeaturesNow()
 
 local PulauTerpencilSpots = {
 	{"Spot Kolam Patung (-6804.2, -8901.9)", CFrame.new(-6804.2, 1256.8, -8901.9)},
@@ -136,6 +245,7 @@ task.spawn(function()
 	pcall(function()
 		CoreGui.ChildAdded:Connect(function(child)
 			if child.Name == "ErrorPrompt" or child.Name == "DisconnectPrompt" then
+				SaveAllFeaturesNow(true)
 				task.wait(2)
 				pcall(function()
 					TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, LocalPlayer)
@@ -996,6 +1106,8 @@ task.spawn(function()
 			if #SummitPoints == 0 then
 				warn("[Mount Rehat Hub] Daftar SummitPoints masih kosong. Tambahkan koordinat terlebih dahulu.")
 				getgenv().MountRehatConfig.AutoSummit = false
+				SaveAllFeaturesNow()
+				NotifyConfigSync()
 				task.wait(1)
 			else
 				local finishedAll = false
@@ -1141,7 +1253,6 @@ end
 local function HidePetsAndFishForAllPlayers()
 	if not getgenv().MountRehatConfig.HideAllPetsAndFish then return end
 
-	-- 1. Sembunyikan pet/mount/tangkapan ikan di dalam & sekitar karakter semua player (termasuk LocalPlayer)
 	for _, plr in ipairs(Players:GetPlayers()) do
 		local char = plr.Character
 		if char then
@@ -1161,12 +1272,10 @@ local function HidePetsAndFishForAllPlayers()
 		end
 	end
 
-	-- 2. Sembunyikan folder/model Pet, Mount, dan visual ikan tangkapan di Workspace
 	for _, obj in ipairs(Workspace:GetChildren()) do
 		local n = string.lower(obj.Name)
 		if obj:IsA("Folder") or obj:IsA("Model") then
 			if string.find(n, "pet") or string.find(n, "mount") or string.find(n, "follower") or string.find(n, "caught") or string.find(n, "catch") or string.find(n, "fishvisual") or string.find(n, "drop") then
-				-- Jangan sembunyikan kolam/spot atau NPC utama
 				if not string.find(n, "pond") and not string.find(n, "kolam") and not string.find(n, "npc") and not string.find(n, "shop") and not string.find(n, "exchange") then
 					MakeInstanceInvisible(obj)
 				end
@@ -1291,6 +1400,7 @@ local function ActivateExtremePotatoMode()
 	end)
 
 	HideAllOtherPlayersNow()
+	SaveAllFeaturesNow()
 end
 
 ------------------------------------------------------------------
@@ -1581,7 +1691,7 @@ local function CreateTab(name)
 	return page
 end
 
-local function AddToggle(parent, text, initialState, callback)
+local function AddToggle(parent, text, initialState, callback, syncGetter)
 	local frame = Instance.new("Frame")
 	frame.Parent = parent
 	frame.Size = UDim2.new(1, -5, 0, 34)
@@ -1620,15 +1730,26 @@ local function AddToggle(parent, text, initialState, callback)
 	bc.Parent = btn
 
 	local state = initialState
-	btn.MouseButton1Click:Connect(function()
-		state = not state
+	local function applyVisual(newState)
+		state = not not newState
 		btn.Text = state and "ON" or "OFF"
 		btn.BackgroundColor3 = state and Color3.fromRGB(80, 150, 255) or Color3.fromRGB(30, 40, 64)
+	end
+
+	btn.MouseButton1Click:Connect(function()
+		applyVisual(not state)
 		callback(state)
+		SaveAllFeaturesNow()
 	end)
+
+	if type(syncGetter) == "function" then
+		RegisterConfigSync(function()
+			applyVisual(syncGetter())
+		end)
+	end
 end
 
-local function AddInput(parent, placeholder, defaultVal, onChange)
+local function AddInput(parent, placeholder, defaultVal, onChange, syncGetter)
 	local box = Instance.new("TextBox")
 	box.Parent = parent
 	box.Size = UDim2.new(1, -5, 0, 34)
@@ -1647,7 +1768,17 @@ local function AddInput(parent, placeholder, defaultVal, onChange)
 
 	box.FocusLost:Connect(function()
 		onChange(box.Text)
+		SaveAllFeaturesNow()
 	end)
+
+	if type(syncGetter) == "function" then
+		RegisterConfigSync(function()
+			local v = syncGetter()
+			if v ~= nil then
+				box.Text = tostring(v)
+			end
+		end)
+	end
 	return box
 end
 
@@ -1665,6 +1796,12 @@ navButtons["Teleport"].BackgroundColor3 = Color3.fromRGB(35, 48, 78)
 navButtons["Teleport"].TextColor3 = Color3.fromRGB(255, 255, 255)
 
 local spotIdx = 1
+for i, entry in ipairs(PulauTerpencilSpots) do
+	if entry[1] == getgenv().MountRehatConfig.SelectedTpName then
+		spotIdx = i
+		break
+	end
+end
 
 local SpotCycleBtn = Instance.new("TextButton")
 SpotCycleBtn.Parent = TpTab
@@ -1680,24 +1817,35 @@ local scy = Instance.new("UICorner")
 scy.CornerRadius = UDim.new(0, 6)
 scy.Parent = SpotCycleBtn
 
+RegisterConfigSync(function()
+	for i, entry in ipairs(PulauTerpencilSpots) do
+		if entry[1] == getgenv().MountRehatConfig.SelectedTpName then
+			spotIdx = i
+			break
+		end
+	end
+	SpotCycleBtn.Text = " 📌 Target Auto TP: " .. PulauTerpencilSpots[spotIdx][1]
+end)
+
 SpotCycleBtn.MouseButton1Click:Connect(function()
 	spotIdx = (spotIdx % #PulauTerpencilSpots) + 1
 	getgenv().MountRehatConfig.SelectedTpName = PulauTerpencilSpots[spotIdx][1]
 	SpotCycleBtn.Text = " 📌 Target Auto TP: " .. PulauTerpencilSpots[spotIdx][1]
+	SaveAllFeaturesNow()
 end)
 
 AddInput(TpTab, "Jeda Auto TP (detik, default 60 = 1 menit)", getgenv().MountRehatConfig.AutoTpIntervalSec, function(txt)
 	local n = tonumber(txt)
 	if n then getgenv().MountRehatConfig.AutoTpIntervalSec = math.max(n, 5) end
-end)
+end, function() return getgenv().MountRehatConfig.AutoTpIntervalSec end)
 
 AddToggle(TpTab, "Auto TP 1 Menit ke Target", getgenv().MountRehatConfig.AutoTp1Min, function(v)
 	getgenv().MountRehatConfig.AutoTp1Min = v
-end)
+end, function() return getgenv().MountRehatConfig.AutoTp1Min end)
 
 AddToggle(TpTab, "Auto TP ke Jual Ikan saat Sell", getgenv().MountRehatConfig.AutoTpToSell, function(v)
 	getgenv().MountRehatConfig.AutoTpToSell = v
-end)
+end, function() return getgenv().MountRehatConfig.AutoTpToSell end)
 
 task.spawn(function()
 	local lastTp = tick()
@@ -1758,33 +1906,40 @@ local mcbc = Instance.new("UICorner")
 mcbc.CornerRadius = UDim.new(0, 6)
 mcbc.Parent = ModeCycleBtn
 
+RegisterConfigSync(function()
+	for i, m in ipairs(modes) do
+		if m == getgenv().MountRehatConfig.FishingMode then modeIdx = i end
+	end
+	ModeCycleBtn.Text = " ⚡ Mode Fishing: " .. getgenv().MountRehatConfig.FishingMode .. " (Klik Ganti)"
+end)
+
 AddToggle(FishingTab, "Auto Click Logo Pancing", getgenv().MountRehatConfig.AutoClickFishingIcon, function(v)
 	getgenv().MountRehatConfig.AutoClickFishingIcon = v
-end)
+end, function() return getgenv().MountRehatConfig.AutoClickFishingIcon end)
 
 AddInput(FishingTab, "Jeda Auto Click Logo (detik, cth: 0.08)", getgenv().MountRehatConfig.ClickIconDelay, function(txt)
 	local n = tonumber(txt)
 	if n then getgenv().MountRehatConfig.ClickIconDelay = math.max(n, 0.04) end
-end)
+end, function() return getgenv().MountRehatConfig.ClickIconDelay end)
 
 AddToggle(FishingTab, "Skip Animasi Pancing", getgenv().MountRehatConfig.SkipFishingAnim, function(v)
 	getgenv().MountRehatConfig.SkipFishingAnim = v
-end)
+end, function() return getgenv().MountRehatConfig.SkipFishingAnim end)
 
 AddInput(FishingTab, "Speed Animasi Skip (cth: 25)", getgenv().MountRehatConfig.AnimSpeedMult, function(txt)
 	local n = tonumber(txt)
 	if n then getgenv().MountRehatConfig.AnimSpeedMult = math.clamp(n, 2, 100) end
-end)
+end, function() return getgenv().MountRehatConfig.AnimSpeedMult end)
 
-local BiteInput = AddInput(FishingTab, "Bite / Fast Delay (detik, cth: 0.25)", getgenv().MountRehatConfig.BiteDelay, function(txt)
+AddInput(FishingTab, "Bite / Fast Delay (detik, cth: 0.25)", getgenv().MountRehatConfig.BiteDelay, function(txt)
 	local n = tonumber(txt)
 	if n then getgenv().MountRehatConfig.BiteDelay = math.max(n, 0.08) end
-end)
+end, function() return getgenv().MountRehatConfig.BiteDelay end)
 
-local TapInput = AddInput(FishingTab, "Tap Delay (detik, cth: 0.1)", getgenv().MountRehatConfig.TapDelay, function(txt)
+AddInput(FishingTab, "Tap Delay (detik, cth: 0.1)", getgenv().MountRehatConfig.TapDelay, function(txt)
 	local n = tonumber(txt)
 	if n then getgenv().MountRehatConfig.TapDelay = math.max(n, 0.05) end
-end)
+end, function() return getgenv().MountRehatConfig.TapDelay end)
 
 local LegitPresetBtn = Instance.new("TextButton")
 LegitPresetBtn.Parent = FishingTab
@@ -1809,8 +1964,9 @@ LegitPresetBtn.MouseButton1Click:Connect(function()
 	getgenv().MountRehatConfig.AutoExchangeFishToCore = true
 	getgenv().MountRehatConfig.AutoFavoriteEvent = true
 	getgenv().MountRehatConfig.AutoFavoriteForgottenBoss = true
-	ModeCycleBtn.Text = " ⚡ Mode Fishing: Legit (Klik Ganti)"
-	LegitPresetBtn.Text = "✅ Preset Legit Aktif!"
+	NotifyConfigSync()
+	SaveAllFeaturesNow()
+	LegitPresetBtn.Text = "✅ Preset Legit Aktif & Tersimpan!"
 	task.wait(1)
 	LegitPresetBtn.Text = "🎣 Preset Legit + Auto Fav & Sell (ON)"
 	StartMountRehatFishingLoop()
@@ -1821,6 +1977,7 @@ ModeCycleBtn.MouseButton1Click:Connect(function()
 	local nextMode = modes[modeIdx]
 	getgenv().MountRehatConfig.FishingMode = nextMode
 	ModeCycleBtn.Text = " ⚡ Mode Fishing: " .. nextMode .. " (Klik Ganti)"
+	SaveAllFeaturesNow()
 	if getgenv().MountRehatConfig.AutoFishing then
 		StartMountRehatFishingLoop()
 	end
@@ -1831,17 +1988,17 @@ AddToggle(FishingTab, "Auto Fishing Cepat", getgenv().MountRehatConfig.AutoFishi
 	if v then
 		StartMountRehatFishingLoop()
 	end
-end)
+end, function() return getgenv().MountRehatConfig.AutoFishing end)
 
 AddToggle(FishingTab, "Auto Favorit Semua Item Event", getgenv().MountRehatConfig.AutoFavoriteEvent, function(v)
 	getgenv().MountRehatConfig.AutoFavoriteEvent = v
 	if v then RunAutoFavoriteScanOnce() end
-end)
+end, function() return getgenv().MountRehatConfig.AutoFavoriteEvent end)
 
 AddToggle(FishingTab, "Auto Favorit Forgotten Boss", getgenv().MountRehatConfig.AutoFavoriteForgottenBoss, function(v)
 	getgenv().MountRehatConfig.AutoFavoriteForgottenBoss = v
 	if v then RunAutoFavoriteScanOnce() end
-end)
+end, function() return getgenv().MountRehatConfig.AutoFavoriteForgottenBoss end)
 
 AddInput(FishingTab, "Keyword Event (pisah koma)", table.concat(getgenv().MountRehatConfig.EventFavoriteKeywords, ", "), function(txt)
 	local list = {}
@@ -1854,7 +2011,7 @@ AddInput(FishingTab, "Keyword Event (pisah koma)", table.concat(getgenv().MountR
 	if #list > 0 then
 		getgenv().MountRehatConfig.EventFavoriteKeywords = list
 	end
-end)
+end, function() return table.concat(getgenv().MountRehatConfig.EventFavoriteKeywords, ", ") end)
 
 AddInput(FishingTab, "Keyword Forgotten Boss (pisah koma)", table.concat(getgenv().MountRehatConfig.ForgottenBossKeywords, ", "), function(txt)
 	local list = {}
@@ -1867,7 +2024,7 @@ AddInput(FishingTab, "Keyword Forgotten Boss (pisah koma)", table.concat(getgenv
 	if #list > 0 then
 		getgenv().MountRehatConfig.ForgottenBossKeywords = list
 	end
-end)
+end, function() return table.concat(getgenv().MountRehatConfig.ForgottenBossKeywords, ", ") end)
 
 local FavNowBtn = Instance.new("TextButton")
 FavNowBtn.Parent = FishingTab
@@ -1890,25 +2047,25 @@ end)
 
 AddToggle(FishingTab, "Auto Jual Ikan (Timer)", getgenv().MountRehatConfig.AutoSell, function(v)
 	getgenv().MountRehatConfig.AutoSell = v
-end)
+end, function() return getgenv().MountRehatConfig.AutoSell end)
 
 AddInput(FishingTab, "Jeda Auto Jual Ikan (Menit, cth: 3)", getgenv().MountRehatConfig.SellIntervalMin, function(txt)
 	local n = tonumber(txt)
 	if n then getgenv().MountRehatConfig.SellIntervalMin = math.max(n, 0.1) end
-end)
+end, function() return getgenv().MountRehatConfig.SellIntervalMin end)
 
 AddToggle(FishingTab, "Auto Exchange All Fish ke Core", getgenv().MountRehatConfig.AutoExchangeFishToCore, function(v)
 	getgenv().MountRehatConfig.AutoExchangeFishToCore = v
-end)
+end, function() return getgenv().MountRehatConfig.AutoExchangeFishToCore end)
 
 AddToggle(FishingTab, "TP ke Core Exchange saat Exchange", getgenv().MountRehatConfig.AutoTpToCoreExchange, function(v)
 	getgenv().MountRehatConfig.AutoTpToCoreExchange = v
-end)
+end, function() return getgenv().MountRehatConfig.AutoTpToCoreExchange end)
 
 AddInput(FishingTab, "Jeda Auto Exchange Fish (Menit, cth: 3)", getgenv().MountRehatConfig.ExchangeFishIntervalMin, function(txt)
 	local n = tonumber(txt)
 	if n then getgenv().MountRehatConfig.ExchangeFishIntervalMin = math.max(n, 0.1) end
-end)
+end, function() return getgenv().MountRehatConfig.ExchangeFishIntervalMin end)
 
 local ExchangeFishNowBtn = Instance.new("TextButton")
 ExchangeFishNowBtn.Parent = FishingTab
@@ -1967,33 +2124,36 @@ ScanBtn.MouseButton1Click:Connect(function()
 	ScanBtn.Text = "🔍 Scan Remote & Tombol (Cek Log)"
 end)
 
-AddToggle(SummitTab, "Auto Summit Loop", false, function(v)
+AddToggle(SummitTab, "Auto Summit Loop", getgenv().MountRehatConfig.AutoSummit, function(v)
 	getgenv().MountRehatConfig.AutoSummit = v
 	if not v then SetPlatformStand(false) end
-end)
+end, function() return getgenv().MountRehatConfig.AutoSummit end)
 
-AddToggle(SummitTab, "Pakai Remote Checkpoint", false, function(v)
+AddToggle(SummitTab, "Pakai Remote Checkpoint", getgenv().MountRehatConfig.UseCheckpointRemote, function(v)
 	getgenv().MountRehatConfig.UseCheckpointRemote = v
-end)
+end, function() return getgenv().MountRehatConfig.UseCheckpointRemote end)
 
 AddInput(SummitTab, "Jeda tiap CP (detik)", getgenv().MountRehatConfig.SummitDelay, function(txt)
 	local n = tonumber(txt)
 	if n then getgenv().MountRehatConfig.SummitDelay = math.max(n, 0.1) end
-end)
+end, function() return getgenv().MountRehatConfig.SummitDelay end)
 
 AddInput(SummitTab, "Tinggi offset CP (stud)", getgenv().MountRehatConfig.CpHeight, function(txt)
 	local n = tonumber(txt)
 	if n then getgenv().MountRehatConfig.CpHeight = n end
-end)
+end, function() return getgenv().MountRehatConfig.CpHeight end)
 
-AddToggle(PlayerTab, "Tampilkan Koordinat HUD", false, function(v)
+AddToggle(PlayerTab, "Tampilkan Koordinat HUD", getgenv().MountRehatConfig.ShowCoordHud, function(v)
 	getgenv().MountRehatConfig.ShowCoordHud = v
 	CoordHud.Visible = v
+end, function()
+	CoordHud.Visible = getgenv().MountRehatConfig.ShowCoordHud
+	return getgenv().MountRehatConfig.ShowCoordHud
 end)
 
-AddToggle(PlayerTab, "Anti-AFK", true, function(v)
+AddToggle(PlayerTab, "Anti-AFK", getgenv().MountRehatConfig.AntiAFK, function(v)
 	getgenv().MountRehatConfig.AntiAFK = v
-end)
+end, function() return getgenv().MountRehatConfig.AntiAFK end)
 
 local CopyPosBtn = Instance.new("TextButton")
 CopyPosBtn.Parent = PlayerTab
@@ -2023,32 +2183,99 @@ CopyPosBtn.MouseButton1Click:Connect(function()
 	end)
 end)
 
-AddInput(PlayerTab, "WalkSpeed (Cth: 32)", "", function(txt)
-	local n = tonumber(txt)
-	if n then
+local function ApplyWalkSpeed(val)
+	local n = tonumber(val)
+	if n and n > 0 then
+		getgenv().MountRehatConfig.WalkSpeed = n
 		pcall(function()
 			local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
 			if hum then hum.WalkSpeed = n end
 		end)
 	end
+end
+
+AddInput(PlayerTab, "WalkSpeed (Cth: 32)", getgenv().MountRehatConfig.WalkSpeed, function(txt)
+	ApplyWalkSpeed(txt)
+end, function() return getgenv().MountRehatConfig.WalkSpeed end)
+
+LocalPlayer.CharacterAdded:Connect(function(char)
+	task.wait(0.25)
+	local ws = tonumber(getgenv().MountRehatConfig.WalkSpeed)
+	if ws and ws > 16 then
+		pcall(function()
+			local hum = char:FindFirstChildOfClass("Humanoid")
+			if hum then hum.WalkSpeed = ws end
+		end)
+	end
 end)
 
 ------------------------------------------------------------------
--- TAB PERFORMA (EXTREME POTATO + HIDE PLAYERS/PETS/FISH + BLACK SCREEN)
+-- TAB PERFORMA (AUTO SAVE ALL + EXTREME POTATO + BLACK SCREEN)
 ------------------------------------------------------------------
+AddToggle(PerfTab, "Auto Save All Fitur", getgenv().MountRehatConfig.AutoSaveAll, function(v)
+	getgenv().MountRehatConfig.AutoSaveAll = v
+	if v then
+		SaveAllFeaturesNow(true)
+	end
+end, function() return getgenv().MountRehatConfig.AutoSaveAll end)
+
+local SaveNowBtn = Instance.new("TextButton")
+SaveNowBtn.Parent = PerfTab
+SaveNowBtn.Size = UDim2.new(1, -5, 0, 34)
+SaveNowBtn.BackgroundColor3 = Color3.fromRGB(80, 150, 255)
+SaveNowBtn.Text = "💾 Simpan Semua Fitur Sekarang"
+SaveNowBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+SaveNowBtn.Font = Enum.Font.GothamBold
+SaveNowBtn.TextSize = 11
+SaveNowBtn.ZIndex = 13
+local snvc = Instance.new("UICorner")
+snvc.CornerRadius = UDim.new(0, 6)
+snvc.Parent = SaveNowBtn
+SaveNowBtn.MouseButton1Click:Connect(function()
+	local ok = SaveAllFeaturesNow(true)
+	SaveNowBtn.Text = ok and "✅ Semua Fitur Tersimpan!" or "⚠️ Tersimpan di Memori!"
+	task.wait(1.1)
+	SaveNowBtn.Text = "💾 Simpan Semua Fitur Sekarang"
+end)
+
+local ResetDefaultBtn = Instance.new("TextButton")
+ResetDefaultBtn.Parent = PerfTab
+ResetDefaultBtn.Size = UDim2.new(1, -5, 0, 34)
+ResetDefaultBtn.BackgroundColor3 = Color3.fromRGB(35, 48, 78)
+ResetDefaultBtn.Text = "♻️ Reset Pengaturan ke Default"
+ResetDefaultBtn.TextColor3 = Color3.fromRGB(210, 225, 240)
+ResetDefaultBtn.Font = Enum.Font.GothamBold
+ResetDefaultBtn.TextSize = 11
+ResetDefaultBtn.ZIndex = 13
+local rdc = Instance.new("UICorner")
+rdc.CornerRadius = UDim.new(0, 6)
+rdc.Parent = ResetDefaultBtn
+ResetDefaultBtn.MouseButton1Click:Connect(function()
+	local sellCf = getgenv().MountRehatConfig.SellNpcCFrame
+	local coreCf = getgenv().MountRehatConfig.CoreExchangeCFrame
+	getgenv().MountRehatConfig = CloneTable(DefaultConfig)
+	getgenv().MountRehatConfig.SellNpcCFrame = sellCf
+	getgenv().MountRehatConfig.CoreExchangeCFrame = coreCf
+	NotifyConfigSync()
+	SaveAllFeaturesNow(true)
+	ResetDefaultBtn.Text = "✅ Reset Default Selesai!"
+	task.wait(1.1)
+	ResetDefaultBtn.Text = "♻️ Reset Pengaturan ke Default"
+end)
+
 AddToggle(PerfTab, "Sembunyikan Semua Player Lain", getgenv().MountRehatConfig.HideOtherPlayers, function(v)
 	getgenv().MountRehatConfig.HideOtherPlayers = v
 	if v and getgenv().MountRehatConfig.ExtremePotatoMode then
 		HideAllOtherPlayersNow()
 	end
-end)
+end, function() return getgenv().MountRehatConfig.HideOtherPlayers end)
 
 AddToggle(PerfTab, "Sembunyikan Pet & Ikan Semua Player", getgenv().MountRehatConfig.HideAllPetsAndFish, function(v)
 	getgenv().MountRehatConfig.HideAllPetsAndFish = v
 	if v and getgenv().MountRehatConfig.ExtremePotatoMode then
 		HideAllOtherPlayersNow()
 	end
-end)
+end, function() return getgenv().MountRehatConfig.HideAllPetsAndFish end)
 
 local PotatoBtn = Instance.new("TextButton")
 PotatoBtn.Parent = PerfTab
@@ -2066,6 +2293,7 @@ ptc.Parent = PotatoBtn
 
 PotatoBtn.MouseButton1Click:Connect(function()
 	ActivateExtremePotatoMode()
+	NotifyConfigSync()
 	PotatoBtn.Text = "✅ Extreme Potato + Player/Pet/Ikan Hidden!"
 end)
 
@@ -2139,9 +2367,29 @@ Float.MouseButton1Click:Connect(function()
 end)
 
 ------------------------------------------------------------------
--- JALANKAN LOOP AUTO FISHING & AUTO FAVORITE SAAT SCRIPT DIMUAT
+-- SINKRONISASI UI, AUTO SAVE LOOP & JALANKAN FITUR TERSIMPAN
 ------------------------------------------------------------------
+NotifyConfigSync()
+
+task.spawn(function()
+	while true do
+		task.wait(15)
+		if getgenv().MountRehatConfig.AutoSaveAll then
+			SaveAllFeaturesNow()
+		end
+	end
+end)
+
+if getgenv().MountRehatConfig.ExtremePotatoMode then
+	ActivateExtremePotatoMode()
+end
+
+if tonumber(getgenv().MountRehatConfig.WalkSpeed) and tonumber(getgenv().MountRehatConfig.WalkSpeed) > 16 then
+	ApplyWalkSpeed(getgenv().MountRehatConfig.WalkSpeed)
+end
+
 if getgenv().MountRehatConfig.AutoFishing then
 	StartMountRehatFishingLoop()
 end
 RunAutoFavoriteScanOnce()
+SaveAllFeaturesNow()
