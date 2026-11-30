@@ -1,5 +1,5 @@
 -- ==============================================================================
--- TYO HUB V3 - MOUNT REHAT EDITION (FIXED ROD LOOP & SPLIT SCREEN SAFE)
+-- TYO HUB V3 - MOUNT REHAT EDITION (FAST FISHING AUTO-REMOTE + SAFE ROD)
 -- ==============================================================================
 if not game:IsLoaded() then
 	game.Loaded:Wait()
@@ -14,7 +14,6 @@ getgenv().MountRehatHubLoaded = true
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local VirtualUser = game:GetService("VirtualUser")
-local VirtualInputManager = game:GetService("VirtualInputManager")
 local CoreGui = game:GetService("CoreGui")
 local UIS = game:GetService("UserInputService")
 local TeleportService = game:GetService("TeleportService")
@@ -35,11 +34,11 @@ getgenv().MountRehatConfig = {
 	MidHeight = 6,
 	UseCheckpointRemote = false,
 	ShowCoordHud = false,
-	-- Konfigurasi Fishing & Sell (Jeda aman agar rod tidak bug)
+	-- Konfigurasi Fishing & Sell
 	AutoFishing = false,
-	FishingMode = "Legit", -- "Legit" (paling aman di Mount Rehat), "Instant", "Fast"
-	BiteDelay = 0.35,
-	TapDelay = 0.14,
+	FishingMode = "Fast", -- "Fast", "Instant", "Legit"
+	BiteDelay = 0.15,
+	TapDelay = 0.06,
 	FastSellNoTp = true,
 	AutoSell = false,
 	SellIntervalMin = 3,
@@ -109,7 +108,7 @@ task.spawn(function()
 end)
 
 ------------------------------------------------------------------
--- FISHING & SELL ENGINE (ANTI-BUG ROD)
+-- FISHING & SELL ENGINE (AUTO-SCAN REMOTE + FAST MODE)
 ------------------------------------------------------------------
 local function IsFishingTool(tool)
 	if not tool or not tool:IsA("Tool") then return false end
@@ -121,32 +120,6 @@ local function IsFishingTool(tool)
 		or tool:FindFirstChild("Mechanics") ~= nil
 end
 
-local function AutoEquipRodSafe()
-	pcall(function()
-		local char = LocalPlayer.Character
-		if not char then return end
-		local hum = char:FindFirstChildOfClass("Humanoid")
-		if not hum or hum.Health <= 0 then return end
-
-		for _, child in ipairs(char:GetChildren()) do
-			if IsFishingTool(child) then
-				return
-			end
-		end
-
-		local backpack = LocalPlayer:FindFirstChild("Backpack")
-		if backpack then
-			for _, item in ipairs(backpack:GetChildren()) do
-				if IsFishingTool(item) then
-					hum:EquipTool(item)
-					task.wait(0.25)
-					break
-				end
-			end
-		end
-	end)
-end
-
 local function GetEquippedRod()
 	local char = LocalPlayer.Character
 	if not char then return nil end
@@ -156,6 +129,88 @@ local function GetEquippedRod()
 		end
 	end
 	return nil
+end
+
+local function AutoEquipRodSafe()
+	pcall(function()
+		local char = LocalPlayer.Character
+		if not char then return end
+		local hum = char:FindFirstChildOfClass("Humanoid")
+		if not hum or hum.Health <= 0 then return end
+
+		if GetEquippedRod() then
+			return
+		end
+
+		local backpack = LocalPlayer:FindFirstChild("Backpack")
+		if backpack then
+			for _, item in ipairs(backpack:GetChildren()) do
+				if IsFishingTool(item) then
+					hum:EquipTool(item)
+					task.wait(0.2)
+					break
+				end
+			end
+		end
+	end)
+end
+
+local CachedFishingRemotes = nil
+local LastRemoteScan = 0
+
+local function FindFishingRemotes(rod)
+	if CachedFishingRemotes and (tick() - LastRemoteScan) < 8 then
+		return CachedFishingRemotes
+	end
+	LastRemoteScan = tick()
+
+	local found = {
+		Cast = {},
+		Reel = {},
+		MiniGame = {},
+		Notify = {}
+	}
+
+	local function scanObj(obj)
+		if not obj then return end
+		for _, d in ipairs(obj:GetDescendants()) do
+			if d:IsA("RemoteEvent") or d:IsA("RemoteFunction") then
+				local lower = string.lower(d.Name)
+				if string.find(lower, "cast") or string.find(lower, "lempar") or string.find(lower, "throw") then
+					table.insert(found.Cast, d)
+				elseif string.find(lower, "reel") or string.find(lower, "hook") or string.find(lower, "catch") or string.find(lower, "pull") or string.find(lower, "tarik") then
+					table.insert(found.Reel, d)
+				elseif string.find(lower, "minigame") or string.find(lower, "mini_game") or string.find(lower, "bite") or string.find(lower, "tandaseru") then
+					table.insert(found.MiniGame, d)
+				elseif string.find(lower, "notify") then
+					table.insert(found.Notify, d)
+				end
+			end
+		end
+	end
+
+	if rod then scanObj(rod) end
+	local mancingFolder = ReplicatedStorage:FindFirstChild("Remote") and ReplicatedStorage.Remote:FindFirstChild("Mancing")
+	if mancingFolder then
+		scanObj(mancingFolder)
+	else
+		scanObj(ReplicatedStorage)
+	end
+
+	CachedFishingRemotes = found
+	return found
+end
+
+local function FireAnyRemote(rem, ...)
+	if not rem then return end
+	local args = {...}
+	pcall(function()
+		if rem:IsA("RemoteEvent") then
+			rem:FireServer(table.unpack(args))
+		elseif rem:IsA("RemoteFunction") then
+			rem:InvokeServer(table.unpack(args))
+		end
+	end)
 end
 
 local function EnableGameAutoFishing(state)
@@ -174,8 +229,9 @@ end
 
 local function ClickInGameAutoIfOff()
 	pcall(function()
+		local hubGui = PlayerGui:FindFirstChild("MountRehatHubGui")
 		for _, v in ipairs(PlayerGui:GetDescendants()) do
-			if (v:IsA("TextButton") or v:IsA("ImageButton")) and not v:IsDescendantOf(PlayerGui:FindFirstChild("MountRehatHubGui") or Instance.new("Folder")) then
+			if (v:IsA("TextButton") or v:IsA("ImageButton")) and not (hubGui and v:IsDescendantOf(hubGui)) then
 				local n = string.lower(v.Name)
 				local t = v:IsA("TextButton") and string.upper(v.Text) or ""
 				if string.find(n, "auto") or t == "AUTO" then
@@ -192,70 +248,49 @@ local function ClickInGameAutoIfOff()
 	end)
 end
 
-local function PerformSafeTap()
-	local rod = GetEquippedRod()
-	if not rod then
-		AutoEquipRodSafe()
-		rod = GetEquippedRod()
-	end
-	if rod then
+local function PerformFastTap(rod)
+	local targetRod = rod or GetEquippedRod()
+	if targetRod then
 		pcall(function()
-			rod:Activate()
+			targetRod:Activate()
 		end)
 	end
 end
 
-local function RunRemoteFishCycle(remoteFolder, fastMode)
-	pcall(function()
-		local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-		if not hrp then return end
+local function RunFastCycle(rod, isFast)
+	local char = LocalPlayer.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	if not hrp or not rod then return end
 
-		local castEvt = remoteFolder:FindFirstChild("CastEvent")
-		local miniGameEvt = remoteFolder:FindFirstChild("MiniGame")
-		local notifyEvt = remoteFolder:FindFirstChild("NotifyClient")
+	local remotes = FindFishingRemotes(rod)
+	local hasCast = #remotes.Cast > 0
+	local hasReelOrMini = (#remotes.Reel > 0) or (#remotes.MiniGame > 0)
 
-		if not castEvt or not miniGameEvt then
-			PerformSafeTap()
-			task.wait(0.35)
-			return
+	if hasCast then
+		for _, cRem in ipairs(remotes.Cast) do
+			FireAnyRemote(cRem, true)
+			FireAnyRemote(cRem, false, 100, hrp.CFrame.LookVector)
 		end
+	else
+		PerformFastTap(rod)
+	end
 
-		castEvt:FireServer(true)
-		task.wait(fastMode and 0.08 or 0.15)
-		castEvt:FireServer(false, 100, hrp.CFrame.LookVector)
+	local waitAfterCast = math.max(tonumber(getgenv().MountRehatConfig.BiteDelay) or 0.15, 0.06)
+	task.wait(waitAfterCast)
+	if not getgenv().MountRehatConfig.AutoFishing then return end
 
-		local delayWait = math.max(tonumber(getgenv().MountRehatConfig.BiteDelay) or 0.35, 0.18)
-
-		if fastMode then
-			task.wait(delayWait)
-			if not getgenv().MountRehatConfig.AutoFishing then return end
-			miniGameEvt:FireServer(true)
-			task.wait(0.18)
-			return
+	if hasReelOrMini then
+		for _, mRem in ipairs(remotes.MiniGame) do
+			FireAnyRemote(mRem, true)
 		end
-
-		local hooked = false
-		local conn = nil
-		if notifyEvt and notifyEvt:IsA("RemoteEvent") then
-			conn = notifyEvt.OnClientEvent:Connect(function(actionType)
-				if actionType == "Bite" or actionType == "Hook" then
-					hooked = true
-				end
-			end)
+		for _, rRem in ipairs(remotes.Reel) do
+			FireAnyRemote(rRem, true)
+			FireAnyRemote(rRem)
 		end
+	end
 
-		local start = tick()
-		while not hooked and getgenv().MountRehatConfig.AutoFishing and (tick() - start) < 4 do
-			task.wait(0.05)
-		end
-		if conn then conn:Disconnect() end
-
-		if getgenv().MountRehatConfig.AutoFishing then
-			task.wait(delayWait)
-			miniGameEvt:FireServer(true)
-			task.wait(0.22)
-		end
-	end)
+	PerformFastTap(rod)
+	task.wait(isFast and 0.05 or 0.12)
 end
 
 getgenv().MountRehatFishLoopId = 0
@@ -269,34 +304,26 @@ local function StartMountRehatFishingLoop()
 			local char = LocalPlayer.Character
 			local hum = char and char:FindFirstChildOfClass("Humanoid")
 			if not char or not hum or hum.Health <= 0 then
-				task.wait(0.5)
+				task.wait(0.4)
 				continue
 			end
 
 			AutoEquipRodSafe()
-			local mode = getgenv().MountRehatConfig.FishingMode or "Legit"
+			local rod = GetEquippedRod()
+			local mode = getgenv().MountRehatConfig.FishingMode or "Fast"
 
 			if mode == "Legit" then
-				if (tick() - lastAutoSync) > 10 then
+				if (tick() - lastAutoSync) > 8 then
 					lastAutoSync = tick()
-					local sent = EnableGameAutoFishing(true)
-					if not sent then
+					if not EnableGameAutoFishing(true) then
 						ClickInGameAutoIfOff()
 					end
 				end
-				PerformSafeTap()
-				task.wait(math.max(tonumber(getgenv().MountRehatConfig.TapDelay) or 0.14, 0.1))
+				PerformFastTap(rod)
+				task.wait(math.max(tonumber(getgenv().MountRehatConfig.TapDelay) or 0.12, 0.08))
 			else
-				local rod = GetEquippedRod()
-				local rf = rod and rod:FindFirstChild("Mechanics") and rod.Mechanics:FindFirstChild("Remotes")
-				if rf then
-					RunRemoteFishCycle(rf, mode == "Fast")
-					task.wait(mode == "Fast" and 0.12 or 0.18)
-				else
-					-- Fallback aman bila rod tidak punya Remotes custom: tap dengan jeda stabil
-					PerformSafeTap()
-					task.wait(math.max(tonumber(getgenv().MountRehatConfig.TapDelay) or 0.14, 0.12))
-				end
+				RunFastCycle(rod, mode == "Fast")
+				task.wait(math.max(tonumber(getgenv().MountRehatConfig.TapDelay) or 0.06, 0.04))
 			end
 		end
 
@@ -885,7 +912,7 @@ pages["Fishing & Sell"].Visible = true
 navButtons["Fishing & Sell"].BackgroundColor3 = Color3.fromRGB(35, 48, 78)
 navButtons["Fishing & Sell"].TextColor3 = Color3.fromRGB(255, 255, 255)
 
-local modes = {"Legit", "Instant", "Fast"}
+local modes = {"Fast", "Instant", "Legit"}
 local modeIdx = 1
 for i, m in ipairs(modes) do
 	if m == getgenv().MountRehatConfig.FishingMode then modeIdx = i end
@@ -905,21 +932,21 @@ local mcbc = Instance.new("UICorner")
 mcbc.CornerRadius = UDim.new(0, 6)
 mcbc.Parent = ModeCycleBtn
 
-local BiteInput = AddInput(FishingTab, "Bite / Fast Delay (detik, cth: 0.35)", getgenv().MountRehatConfig.BiteDelay, function(txt)
+local BiteInput = AddInput(FishingTab, "Bite / Fast Delay (detik, cth: 0.15)", getgenv().MountRehatConfig.BiteDelay, function(txt)
 	local n = tonumber(txt)
-	if n then getgenv().MountRehatConfig.BiteDelay = math.max(n, 0.15) end
+	if n then getgenv().MountRehatConfig.BiteDelay = math.max(n, 0.06) end
 end)
 
-local TapInput = AddInput(FishingTab, "Tap Delay (detik, cth: 0.14)", getgenv().MountRehatConfig.TapDelay, function(txt)
+local TapInput = AddInput(FishingTab, "Tap Delay (detik, cth: 0.06)", getgenv().MountRehatConfig.TapDelay, function(txt)
 	local n = tonumber(txt)
-	if n then getgenv().MountRehatConfig.TapDelay = math.max(n, 0.1) end
+	if n then getgenv().MountRehatConfig.TapDelay = math.max(n, 0.04) end
 end)
 
 local FastPresetBtn = Instance.new("TextButton")
 FastPresetBtn.Parent = FishingTab
 FastPresetBtn.Size = UDim2.new(1, -5, 0, 34)
 FastPresetBtn.BackgroundColor3 = Color3.fromRGB(80, 255, 200)
-FastPresetBtn.Text = "🚀 Preset Aman Mount Rehat (Legit + 0.14s + Fast Sell)"
+FastPresetBtn.Text = "🚀 Preset Mancing Cepat (Fast + 0.15s + Fast Sell)"
 FastPresetBtn.TextColor3 = Color3.fromRGB(12, 16, 26)
 FastPresetBtn.Font = Enum.Font.GothamBold
 FastPresetBtn.TextSize = 11
@@ -930,16 +957,20 @@ fpc.Parent = FastPresetBtn
 
 FastPresetBtn.MouseButton1Click:Connect(function()
 	modeIdx = 1
-	getgenv().MountRehatConfig.FishingMode = "Legit"
-	getgenv().MountRehatConfig.BiteDelay = 0.35
-	getgenv().MountRehatConfig.TapDelay = 0.14
+	getgenv().MountRehatConfig.FishingMode = "Fast"
+	getgenv().MountRehatConfig.BiteDelay = 0.15
+	getgenv().MountRehatConfig.TapDelay = 0.06
 	getgenv().MountRehatConfig.FastSellNoTp = true
-	ModeCycleBtn.Text = " ⚡ Mode Fishing: Legit (Klik Ganti)"
-	BiteInput.Text = "0.35"
-	TapInput.Text = "0.14"
-	FastPresetBtn.Text = "✅ Preset Aman Aktif!"
+	CachedFishingRemotes = nil
+	ModeCycleBtn.Text = " ⚡ Mode Fishing: Fast (Klik Ganti)"
+	BiteInput.Text = "0.15"
+	TapInput.Text = "0.06"
+	FastPresetBtn.Text = "✅ Preset Fast Aktif!"
 	task.wait(1)
-	FastPresetBtn.Text = "🚀 Preset Aman Mount Rehat (Legit + 0.14s + Fast Sell)"
+	FastPresetBtn.Text = "🚀 Preset Mancing Cepat (Fast + 0.15s + Fast Sell)"
+	if getgenv().MountRehatConfig.AutoFishing then
+		StartMountRehatFishingLoop()
+	end
 end)
 
 ModeCycleBtn.MouseButton1Click:Connect(function()
@@ -954,7 +985,10 @@ end)
 
 AddToggle(FishingTab, "Auto Fishing Cepat", false, function(v)
 	getgenv().MountRehatConfig.AutoFishing = v
-	if v then StartMountRehatFishingLoop() end
+	if v then
+		CachedFishingRemotes = nil
+		StartMountRehatFishingLoop()
+	end
 end)
 
 AddToggle(FishingTab, "Fast Sell Tanpa TP", true, function(v)
