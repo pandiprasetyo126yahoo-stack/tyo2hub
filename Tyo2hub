@@ -1,113 +1,826 @@
+-- ==============================================================================
+-- TYO HUB V3 - MOUNT REHAT EDITION (SPLIT SCREEN & POTATO OPTIMIZED)
+-- ==============================================================================
+if not game:IsLoaded() then
+	game.Loaded:Wait()
+end
 
---// UBEY HUB LOADER - NO KEY & MULTI-DEVICE SUPPORT
---// Siap tempel langsung ke GitHub (Raw)
+if getgenv().MountRehatHubLoaded then
+	warn("[Mount Rehat Hub] Sudah berjalan.")
+	return
+end
+getgenv().MountRehatHubLoaded = true
 
-local SCRIPT_NAME = "hub"
-local FUNCTION_URL = "https://vwwxvemxeztfiyuurhro.supabase.co/functions/v1/verify-key"
-local ANON_KEY = "sb_publishable_rMWL7Qrjw9iG0c29vGZ0bw_O3swXT6n"
-
-local HttpService = game:GetService("HttpService")
 local Players = game:GetService("Players")
-local RbxAnalyticsService = game:GetService("RbxAnalyticsService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local VirtualUser = game:GetService("VirtualUser")
+local CoreGui = game:GetService("CoreGui")
+local UIS = game:GetService("UserInputService")
+local TeleportService = game:GetService("TeleportService")
+local Stats = game:GetService("Stats")
+local Lighting = game:GetService("Lighting")
+local Workspace = game:GetService("Workspace")
 local LocalPlayer = Players.LocalPlayer
+local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
 
--- Mendapatkan HWID unik untuk setiap device (Support Android, iOS, Windows, Mac)
-local function getHwid()
-	local hwid
+------------------------------------------------------------------
+-- KONFIGURASI MOUNT REHAT (GANTI KOORDINAT SESUAI MAP)
+------------------------------------------------------------------
+getgenv().MountRehatConfig = {
+	AntiAFK = true,
+	AutoSummit = false,
+	SummitDelay = 0.45,
+	CpHeight = 1.5,
+	MidHeight = 6,
+	UseCheckpointRemote = false,
+	ShowCoordHud = false
+}
+
+-- Isi titik checkpoint & jalur Mount Rehat di sini menggunakan tombol "Pencatat Lokasi"
+local SummitPoints = {
+	-- {"Cp1", CFrame.new(0, 0, 0)},
+	-- {"Cp2", CFrame.new(0, 0, 0)},
+}
+
+-- Titik puncak setelah checkpoint terakhir & titik portal/finish (opsional, nil jika tidak dipakai)
+local SummitSpotCFrame = nil -- Contoh: CFrame.new(0, 0, 0)
+local SummitSpotWait = 1.0
+local PortalCFrame = nil -- Contoh: CFrame.new(0, 0, 0)
+local PortalWait = 0.8
+
+------------------------------------------------------------------
+-- ANTI-AFK & AUTO RECONNECT
+------------------------------------------------------------------
+local function TriggerAntiAFKPulse()
+	if not getgenv().MountRehatConfig.AntiAFK then return end
 	pcall(function()
-		if gethwid then
-			hwid = gethwid()
-		elseif RbxAnalyticsService and RbxAnalyticsService.GetClientId then
-			hwid = RbxAnalyticsService:GetClientId()
+		VirtualUser:CaptureController()
+		local cam = Workspace.CurrentCamera
+		local cf = cam and cam.CFrame or CFrame.new()
+		VirtualUser:SetKeyDown("0x77")
+		task.wait(0.04)
+		VirtualUser:SetKeyUp("0x77")
+		if cam then
+			cam.CFrame = cf
 		end
 	end)
-	return tostring(hwid or ("UNKNOWN_" .. tostring(LocalPlayer and LocalPlayer.UserId or "0")))
 end
 
--- Fungsi HTTP Request universal untuk semua executor (Delta, Codex, Fluxus, Arceus X, Hydrogen, Solara, Wave, dll)
-local function httpRequest(body)
-	local req = (syn and syn.request)
-		or (http and http.request)
-		or request
-		or (fluxus and fluxus.request)
-		or (Krnl and Krnl.request)
+if not getgenv().MountRehatIdledConnected then
+	getgenv().MountRehatIdledConnected = true
+	LocalPlayer.Idled:Connect(function()
+		if getgenv().MountRehatConfig.AntiAFK then
+			pcall(function()
+				VirtualUser:CaptureController()
+				VirtualUser:ClickButton2(Vector2.zero, Workspace.CurrentCamera and Workspace.CurrentCamera.CFrame or CFrame.new())
+			end)
+		end
+	end)
+end
 
-	if not req then
-		return nil, "Executor tidak mendukung request HTTP."
+task.spawn(function()
+	while true do
+		task.wait(50)
+		if getgenv().MountRehatConfig.AntiAFK then
+			TriggerAntiAFKPulse()
+		end
 	end
+end)
 
-	local ok, res = pcall(req, {
-		Url = FUNCTION_URL,
-		Method = "POST",
-		Headers = {
-			["Content-Type"] = "application/json",
-			["apikey"] = ANON_KEY,
-			["Authorization"] = "Bearer " .. ANON_KEY,
-		},
-		Body = HttpService:JSONEncode(body),
-	})
+task.spawn(function()
+	pcall(function()
+		CoreGui.ChildAdded:Connect(function(child)
+			if child.Name == "ErrorPrompt" or child.Name == "DisconnectPrompt" then
+				task.wait(2)
+				pcall(function()
+					TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, LocalPlayer)
+				end)
+			end
+		end)
+	end)
+end)
 
-	if not ok or not res then
-		return nil, "Gagal terhubung ke server."
+------------------------------------------------------------------
+-- HELPER SUMMIT & TELEPORT
+------------------------------------------------------------------
+local function SetPlatformStand(state)
+	pcall(function()
+		local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+		if hum then
+			hum.PlatformStand = state
+		end
+	end)
+end
+
+local function ForceTeleportCFrame(targetCF, retries)
+	retries = retries or 4
+	for _ = 1, retries do
+		local char = LocalPlayer.Character
+		local hrp = char and char:FindFirstChild("HumanoidRootPart")
+		if hrp and hrp.Parent then
+			pcall(function()
+				hrp.Anchored = false
+				hrp.AssemblyLinearVelocity = Vector3.zero
+				hrp.AssemblyAngularVelocity = Vector3.zero
+				hrp.CFrame = targetCF
+			end)
+			task.wait(0.05)
+			if hrp.Parent and (hrp.Position - targetCF.Position).Magnitude < 12 then
+				return true
+			end
+		else
+			task.wait(0.1)
+		end
 	end
+	return false
+end
 
-	local ok2, data = pcall(function()
-		return HttpService:JSONDecode(res.Body or "")
+local function TouchCheckpointFast(cpNumber, approxCF)
+	local part = nil
+	local waited = 0
+
+	pcall(function()
+		LocalPlayer:RequestStreamAroundAsync(approxCF.Position, 10)
 	end)
 
-	if not ok2 or type(data) ~= "table" then
-		return nil, "Respon server tidak valid."
+	while getgenv().MountRehatConfig.AutoSummit and waited < 1.5 do
+		for _, obj in ipairs(Workspace:GetDescendants()) do
+			if obj:IsA("BasePart") then
+				local nameLower = string.lower(obj.Name)
+				if nameLower == "checkpoint " .. tostring(cpNumber)
+					or nameLower == "cp" .. tostring(cpNumber)
+					or nameLower == "cp_" .. tostring(cpNumber)
+					or nameLower == tostring(cpNumber) then
+					part = obj
+					break
+				end
+			end
+		end
+		if part then break end
+		task.wait(0.05)
+		waited = waited + 0.05
 	end
 
-	return data
+	local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+	if not hrp or not getgenv().MountRehatConfig.AutoSummit then return end
+
+	if part then
+		hrp.CFrame = part.CFrame + Vector3.new(0, 1, 0)
+		hrp.AssemblyLinearVelocity = Vector3.zero
+		if firetouchinterest then
+			pcall(function()
+				firetouchinterest(hrp, part, 0)
+				task.wait(0.02)
+				firetouchinterest(hrp, part, 1)
+			end)
+		end
+	else
+		hrp.CFrame = approxCF
+	end
 end
 
--- Fungsi utama untuk mengambil dan menjalankan script secara otomatis
-local function loadHub()
-	if not LocalPlayer then
-		Players.PlayerAdded:Wait()
-		LocalPlayer = Players.LocalPlayer
+task.spawn(function()
+	while true do
+		if getgenv().MountRehatConfig.AutoSummit then
+			if #SummitPoints == 0 then
+				warn("[Mount Rehat Hub] Daftar SummitPoints masih kosong. Tambahkan koordinat terlebih dahulu.")
+				getgenv().MountRehatConfig.AutoSummit = false
+				task.wait(1)
+			else
+				local finishedAll = false
+				pcall(function()
+					local char = LocalPlayer.Character
+					local hum = char and char:FindFirstChildOfClass("Humanoid")
+					local hrp = char and char:FindFirstChild("HumanoidRootPart")
+					if not char or not hum or not hrp or hum.Health <= 0 then return end
+
+					SetPlatformStand(true)
+					local midH = tonumber(getgenv().MountRehatConfig.MidHeight) or 6
+					local cpH = tonumber(getgenv().MountRehatConfig.CpHeight) or 1.5
+
+					for _, point in ipairs(SummitPoints) do
+						if not getgenv().MountRehatConfig.AutoSummit then return end
+						char = LocalPlayer.Character
+						hum = char and char:FindFirstChildOfClass("Humanoid")
+						hrp = char and char:FindFirstChild("HumanoidRootPart")
+						if not char or not hum or not hrp or hum.Health <= 0 then return end
+
+						local label = tostring(point[1] or "")
+						local targetCF = point[2]
+						local cpIndex = string.match(label, "^Cp(%d+)$") or string.match(label, "^CP_(%d+)$")
+						local height = cpIndex and cpH or midH
+
+						hrp.AssemblyLinearVelocity = Vector3.zero
+						hrp.AssemblyAngularVelocity = Vector3.zero
+						hrp.CFrame = targetCF + Vector3.new(0, height, 0)
+
+						if cpIndex then
+							TouchCheckpointFast(tonumber(cpIndex), targetCF)
+							task.wait(tonumber(getgenv().MountRehatConfig.SummitDelay) or 0.45)
+
+							if getgenv().MountRehatConfig.UseCheckpointRemote then
+								pcall(function()
+									local cpRemote = ReplicatedStorage:FindFirstChild("Remote")
+										and ReplicatedStorage.Remote:FindFirstChild("Checkpoint")
+										and ReplicatedStorage.Remote.Checkpoint:FindFirstChild("TpToCheckpoint")
+									if cpRemote then
+										cpRemote:FireServer(tonumber(cpIndex))
+									end
+								end)
+							end
+						else
+							task.wait(0.08)
+						end
+					end
+
+					finishedAll = true
+				end)
+
+				if finishedAll and getgenv().MountRehatConfig.AutoSummit then
+					SetPlatformStand(false)
+
+					if typeof(SummitSpotCFrame) == "CFrame" then
+						pcall(function()
+							LocalPlayer:RequestStreamAroundAsync(SummitSpotCFrame.Position, 10)
+						end)
+						ForceTeleportCFrame(SummitSpotCFrame + Vector3.new(0, 3, 0), 5)
+						task.wait(SummitSpotWait)
+					end
+
+					if getgenv().MountRehatConfig.AutoSummit and typeof(PortalCFrame) == "CFrame" then
+						pcall(function()
+							LocalPlayer:RequestStreamAroundAsync(PortalCFrame.Position, 10)
+						end)
+						ForceTeleportCFrame(PortalCFrame + Vector3.new(0, 1.5, 0), 5)
+						task.wait(PortalWait)
+					end
+				end
+
+				task.wait(0.5)
+			end
+		else
+			SetPlatformStand(false)
+			task.wait(0.4)
+		end
+	end
+end)
+
+------------------------------------------------------------------
+-- UI & DRAG SUPPORT (UISCALE UNTUK SPLIT SCREEN)
+------------------------------------------------------------------
+pcall(function()
+	local oldGui = PlayerGui:FindFirstChild("MountRehatHubGui")
+	if oldGui then oldGui:Destroy() end
+end)
+
+local Gui = Instance.new("ScreenGui")
+Gui.Name = "MountRehatHubGui"
+Gui.Parent = PlayerGui
+Gui.ResetOnSpawn = false
+Gui.DisplayOrder = 2147483647
+
+local function MakeDraggable(guiObject, handleObject)
+	handleObject = handleObject or guiObject
+	local dragging = false
+	local dragInput = nil
+	local dragStart = Vector3.zero
+	local startPos = UDim2.new()
+	local isClick = true
+	local clickTimeStart = 0
+
+	local function update(input)
+		local delta = input.Position - dragStart
+		if delta.Magnitude > 6 then
+			isClick = false
+		end
+		local uiScale = guiObject:FindFirstChildOfClass("UIScale")
+		local s = uiScale and uiScale.Scale or 1
+		guiObject.Position = UDim2.new(
+			startPos.X.Scale, startPos.X.Offset + (delta.X / s),
+			startPos.Y.Scale, startPos.Y.Offset + (delta.Y / s)
+		)
 	end
 
-	print("[UbeyLoader] Menghubungkan ke server...")
+	handleObject.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			isClick = true
+			clickTimeStart = tick()
+			dragStart = input.Position
+			startPos = guiObject.Position
 
-	local data, err = httpRequest({
-		action = "get",
-		hwid = getHwid(),
-		username = LocalPlayer.Name,
-		userId = LocalPlayer.UserId,
-		placeId = game.PlaceId,
-		script = SCRIPT_NAME,
-	})
+			input.Changed:Connect(function()
+				if input.UserInputState == Enum.UserInputState.End then
+					dragging = false
+				end
+			end)
+		end
+	end)
 
-	if not data then
-		warn("[UbeyLoader] Gagal: " .. tostring(err))
-		return
+	handleObject.InputChanged:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+			dragInput = input
+		end
+	end)
+
+	UIS.InputChanged:Connect(function(input)
+		if input == dragInput and dragging then
+			update(input)
+		end
+	end)
+
+	return function()
+		return isClick and (tick() - clickTimeStart < 0.35)
 	end
-
-	if not data.ok then
-		warn("[UbeyLoader] Ditolak server: " .. tostring(data.reason or "Akses ditolak."))
-		return
-	end
-
-	if type(data.script) ~= "string" or data.script == "" then
-		warn("[UbeyLoader] Script belum tersedia di server.")
-		return
-	end
-
-	if not loadstring then
-		warn("[UbeyLoader] Executor tidak mendukung loadstring.")
-		return
-	end
-
-	local fn, cerr = loadstring(data.script)
-	if not fn then
-		warn("[UbeyLoader] Script rusak: " .. tostring(cerr))
-		return
-	end
-
-	print("[UbeyLoader] Berhasil! Menjalankan script...")
-	task.spawn(fn)
 end
 
-loadHub()
+local CoordHud = Instance.new("Frame")
+CoordHud.Name = "MountRehatCoordHud"
+CoordHud.Parent = Gui
+CoordHud.Size = UDim2.new(0, 178, 0, 22)
+CoordHud.Position = UDim2.new(0.5, -18, 0, 56)
+CoordHud.BackgroundColor3 = Color3.fromRGB(14, 20, 34)
+CoordHud.BackgroundTransparency = 0.15
+CoordHud.BorderSizePixel = 0
+CoordHud.Visible = getgenv().MountRehatConfig.ShowCoordHud
+CoordHud.ZIndex = 2147483640
+
+local chCorner = Instance.new("UICorner")
+chCorner.CornerRadius = UDim.new(0, 6)
+chCorner.Parent = CoordHud
+
+local CoordLabel = Instance.new("TextLabel")
+CoordLabel.Parent = CoordHud
+CoordLabel.Size = UDim2.new(1, -8, 1, 0)
+CoordLabel.Position = UDim2.new(0, 4, 0, 0)
+CoordLabel.BackgroundTransparency = 1
+CoordLabel.Text = "📍 0.0, 0.0, 0.0"
+CoordLabel.TextColor3 = Color3.fromRGB(80, 255, 200)
+CoordLabel.Font = Enum.Font.GothamBold
+CoordLabel.TextSize = 10
+CoordLabel.ZIndex = 2147483641
+
+MakeDraggable(CoordHud, CoordLabel)
+
+task.spawn(function()
+	while true do
+		if CoordHud.Visible then
+			pcall(function()
+				local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+				if hrp then
+					local p = hrp.Position
+					CoordLabel.Text = string.format("📍 %.1f, %.1f, %.1f", p.X, p.Y, p.Z)
+				else
+					CoordLabel.Text = "📍 Menunggu Karakter..."
+				end
+			end)
+		end
+		task.wait(0.1)
+	end
+end)
+
+local Main = Instance.new("Frame")
+Main.Parent = Gui
+Main.Visible = true
+Main.AnchorPoint = Vector2.new(0.5, 0.5)
+Main.Size = UDim2.new(0, 520, 0, 310)
+Main.Position = UDim2.new(0.5, 0, 0.5, 0)
+Main.BackgroundColor3 = Color3.fromRGB(12, 16, 26)
+Main.ClipsDescendants = true
+Main.ZIndex = 10
+
+local mainCorner = Instance.new("UICorner")
+mainCorner.CornerRadius = UDim.new(0, 10)
+mainCorner.Parent = Main
+
+local MainStroke = Instance.new("UIStroke")
+MainStroke.Parent = Main
+MainStroke.Color = Color3.fromRGB(80, 150, 255)
+MainStroke.Thickness = 1.5
+
+local MainScale = Instance.new("UIScale")
+MainScale.Parent = Main
+
+local function UpdateUIScale()
+	local cam = Workspace.CurrentCamera
+	if not cam then return end
+	local vp = cam.ViewportSize
+	if vp.X <= 0 or vp.Y <= 0 then return end
+	local scaleX = (vp.X * 0.88) / 520
+	local scaleY = (vp.Y * 0.85) / 310
+	MainScale.Scale = math.clamp(math.min(scaleX, scaleY), 0.42, 1.15)
+end
+
+UpdateUIScale()
+if Workspace.CurrentCamera then
+	Workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(UpdateUIScale)
+end
+
+local TopBar = Instance.new("Frame")
+TopBar.Parent = Main
+TopBar.Size = UDim2.new(1, 0, 0, 35)
+TopBar.BackgroundColor3 = Color3.fromRGB(18, 24, 38)
+TopBar.ZIndex = 11
+
+MakeDraggable(Main, TopBar)
+
+local HubTitle = Instance.new("TextLabel")
+HubTitle.Parent = TopBar
+HubTitle.Position = UDim2.new(0, 14, 0, 0)
+HubTitle.Size = UDim2.new(0, 250, 1, 0)
+HubTitle.BackgroundTransparency = 1
+HubTitle.Text = "MOUNT REHAT <font color='#50A0FF'>HUB</font>"
+HubTitle.RichText = true
+HubTitle.Font = Enum.Font.GothamBold
+HubTitle.TextColor3 = Color3.fromRGB(255, 255, 255)
+HubTitle.TextSize = 13
+HubTitle.TextXAlignment = Enum.TextXAlignment.Left
+HubTitle.ZIndex = 12
+
+local PingLabel = Instance.new("TextLabel")
+PingLabel.Parent = TopBar
+PingLabel.Size = UDim2.new(0, 110, 1, 0)
+PingLabel.Position = UDim2.new(1, -180, 0, 0)
+PingLabel.BackgroundTransparency = 1
+PingLabel.Text = "📡 Ping: ... ms"
+PingLabel.TextColor3 = Color3.fromRGB(80, 255, 200)
+PingLabel.Font = Enum.Font.GothamBold
+PingLabel.TextSize = 11
+PingLabel.TextXAlignment = Enum.TextXAlignment.Right
+PingLabel.ZIndex = 12
+
+task.spawn(function()
+	while true do
+		pcall(function()
+			local pingVal = math.floor(Stats.Network.ServerStatsItem["Data Ping"]:GetValue())
+			PingLabel.Text = "📡 Ping: " .. pingVal .. " ms"
+		end)
+		task.wait(1)
+	end
+end)
+
+local CloseBtn = Instance.new("TextButton")
+CloseBtn.Parent = TopBar
+CloseBtn.Size = UDim2.new(0, 24, 0, 24)
+CloseBtn.Position = UDim2.new(1, -32, 0.5, -12)
+CloseBtn.BackgroundColor3 = Color3.fromRGB(255, 50, 80)
+CloseBtn.Text = "✕"
+CloseBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+CloseBtn.Font = Enum.Font.GothamBold
+CloseBtn.TextSize = 11
+CloseBtn.ZIndex = 13
+
+local clsCorner = Instance.new("UICorner")
+clsCorner.CornerRadius = UDim.new(0, 6)
+clsCorner.Parent = CloseBtn
+CloseBtn.MouseButton1Click:Connect(function() Main.Visible = false end)
+
+local Sidebar = Instance.new("Frame")
+Sidebar.Parent = Main
+Sidebar.Position = UDim2.new(0, 8, 0, 42)
+Sidebar.Size = UDim2.new(0, 125, 1, -50)
+Sidebar.BackgroundColor3 = Color3.fromRGB(16, 21, 35)
+Sidebar.BackgroundTransparency = 0.2
+Sidebar.ZIndex = 11
+
+local sbCorner = Instance.new("UICorner")
+sbCorner.CornerRadius = UDim.new(0, 8)
+sbCorner.Parent = Sidebar
+
+local sbLayout = Instance.new("UIListLayout")
+sbLayout.Parent = Sidebar
+sbLayout.Padding = UDim.new(0, 4)
+sbLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+
+local sbPad = Instance.new("UIPadding")
+sbPad.Parent = Sidebar
+sbPad.PaddingTop = UDim.new(0, 6)
+
+local Content = Instance.new("Frame")
+Content.Parent = Main
+Content.Position = UDim2.new(0, 140, 0, 42)
+Content.Size = UDim2.new(1, -148, 1, -50)
+Content.BackgroundTransparency = 1
+Content.ZIndex = 11
+
+local pages = {}
+local navButtons = {}
+
+local function CreateTab(name)
+	local btn = Instance.new("TextButton")
+	btn.Parent = Sidebar
+	btn.Size = UDim2.new(0, 115, 0, 30)
+	btn.BackgroundColor3 = Color3.fromRGB(22, 29, 48)
+	btn.Text = "  " .. name
+	btn.TextColor3 = Color3.fromRGB(160, 180, 210)
+	btn.Font = Enum.Font.GothamMedium
+	btn.TextSize = 11
+	btn.TextXAlignment = Enum.TextXAlignment.Left
+	btn.ZIndex = 12
+
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0, 6)
+	c.Parent = btn
+
+	local page = Instance.new("ScrollingFrame")
+	page.Parent = Content
+	page.Size = UDim2.new(1, 0, 1, 0)
+	page.BackgroundTransparency = 1
+	page.Visible = false
+	page.CanvasSize = UDim2.new(0, 0, 2.5, 0)
+	page.ScrollBarThickness = 3
+	page.ZIndex = 12
+
+	local layout = Instance.new("UIListLayout")
+	layout.Parent = page
+	layout.SortOrder = Enum.SortOrder.LayoutOrder
+	layout.Padding = UDim.new(0, 6)
+
+	navButtons[name] = btn
+	pages[name] = page
+
+	btn.MouseButton1Click:Connect(function()
+		for _, p in pairs(pages) do p.Visible = false end
+		for _, b in pairs(navButtons) do
+			b.BackgroundColor3 = Color3.fromRGB(22, 29, 48)
+			b.TextColor3 = Color3.fromRGB(160, 180, 210)
+		end
+		page.Visible = true
+		btn.BackgroundColor3 = Color3.fromRGB(35, 48, 78)
+		btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	end)
+
+	return page
+end
+
+local function AddToggle(parent, text, initialState, callback)
+	local frame = Instance.new("Frame")
+	frame.Parent = parent
+	frame.Size = UDim2.new(1, -5, 0, 34)
+	frame.BackgroundColor3 = Color3.fromRGB(18, 24, 38)
+	frame.ZIndex = 13
+
+	local fc = Instance.new("UICorner")
+	fc.CornerRadius = UDim.new(0, 6)
+	fc.Parent = frame
+
+	local label = Instance.new("TextLabel")
+	label.Parent = frame
+	label.Position = UDim2.new(0, 10, 0, 0)
+	label.Size = UDim2.new(0.72, 0, 1, 0)
+	label.BackgroundTransparency = 1
+	label.Text = text
+	label.TextColor3 = Color3.fromRGB(210, 225, 240)
+	label.Font = Enum.Font.GothamMedium
+	label.TextSize = 11
+	label.TextXAlignment = Enum.TextXAlignment.Left
+	label.ZIndex = 14
+
+	local btn = Instance.new("TextButton")
+	btn.Parent = frame
+	btn.Position = UDim2.new(1, -54, 0.5, -10)
+	btn.Size = UDim2.new(0, 44, 0, 20)
+	btn.BackgroundColor3 = initialState and Color3.fromRGB(80, 150, 255) or Color3.fromRGB(30, 40, 64)
+	btn.Text = initialState and "ON" or "OFF"
+	btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	btn.Font = Enum.Font.GothamBold
+	btn.TextSize = 10
+	btn.ZIndex = 14
+
+	local bc = Instance.new("UICorner")
+	bc.CornerRadius = UDim.new(0, 6)
+	bc.Parent = btn
+
+	local state = initialState
+	btn.MouseButton1Click:Connect(function()
+		state = not state
+		btn.Text = state and "ON" or "OFF"
+		btn.BackgroundColor3 = state and Color3.fromRGB(80, 150, 255) or Color3.fromRGB(30, 40, 64)
+		callback(state)
+	end)
+end
+
+local function AddInput(parent, placeholder, defaultVal, onChange)
+	local box = Instance.new("TextBox")
+	box.Parent = parent
+	box.Size = UDim2.new(1, -5, 0, 34)
+	box.BackgroundColor3 = Color3.fromRGB(18, 24, 38)
+	box.PlaceholderText = placeholder
+	box.PlaceholderColor3 = Color3.fromRGB(90, 110, 140)
+	box.Text = tostring(defaultVal)
+	box.TextColor3 = Color3.fromRGB(210, 225, 240)
+	box.Font = Enum.Font.GothamMedium
+	box.TextSize = 11
+	box.ZIndex = 13
+
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0, 6)
+	c.Parent = box
+
+	box.FocusLost:Connect(function()
+		onChange(box.Text)
+	end)
+end
+
+------------------------------------------------------------------
+-- TAB SUMMIT & PLAYER
+------------------------------------------------------------------
+local SummitTab = CreateTab("Summit")
+local PlayerTab = CreateTab("Player")
+local PerfTab = CreateTab("Performa")
+
+pages["Summit"].Visible = true
+navButtons["Summit"].BackgroundColor3 = Color3.fromRGB(35, 48, 78)
+navButtons["Summit"].TextColor3 = Color3.fromRGB(255, 255, 255)
+
+AddToggle(SummitTab, "Auto Summit Loop", false, function(v)
+	getgenv().MountRehatConfig.AutoSummit = v
+	if not v then SetPlatformStand(false) end
+end)
+
+AddToggle(SummitTab, "Pakai Remote Checkpoint", false, function(v)
+	getgenv().MountRehatConfig.UseCheckpointRemote = v
+end)
+
+AddInput(SummitTab, "Jeda tiap CP (detik)", getgenv().MountRehatConfig.SummitDelay, function(txt)
+	local n = tonumber(txt)
+	if n then getgenv().MountRehatConfig.SummitDelay = math.max(n, 0.1) end
+end)
+
+AddInput(SummitTab, "Tinggi offset CP (stud)", getgenv().MountRehatConfig.CpHeight, function(txt)
+	local n = tonumber(txt)
+	if n then getgenv().MountRehatConfig.CpHeight = n end
+end)
+
+AddToggle(PlayerTab, "Tampilkan Koordinat HUD", false, function(v)
+	getgenv().MountRehatConfig.ShowCoordHud = v
+	CoordHud.Visible = v
+end)
+
+AddToggle(PlayerTab, "Anti-AFK", true, function(v)
+	getgenv().MountRehatConfig.AntiAFK = v
+end)
+
+local CopyPosBtn = Instance.new("TextButton")
+CopyPosBtn.Parent = PlayerTab
+CopyPosBtn.Size = UDim2.new(1, -5, 0, 34)
+CopyPosBtn.BackgroundColor3 = Color3.fromRGB(80, 255, 200)
+CopyPosBtn.Text = "📍 Pencatat Lokasi (Salin CFrame)"
+CopyPosBtn.TextColor3 = Color3.fromRGB(12, 16, 26)
+CopyPosBtn.Font = Enum.Font.GothamBold
+CopyPosBtn.TextSize = 11
+CopyPosBtn.ZIndex = 13
+
+local cpc = Instance.new("UICorner")
+cpc.CornerRadius = UDim.new(0, 6)
+cpc.Parent = CopyPosBtn
+
+CopyPosBtn.MouseButton1Click:Connect(function()
+	pcall(function()
+		local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+		if hrp then
+			local str = "CFrame.new(" .. tostring(hrp.CFrame) .. ")"
+			print(str)
+			if setclipboard then setclipboard(str) end
+			CopyPosBtn.Text = "✅ CFrame Tersalin!"
+			task.wait(1.2)
+			CopyPosBtn.Text = "📍 Pencatat Lokasi (Salin CFrame)"
+		end
+	end)
+end)
+
+AddInput(PlayerTab, "WalkSpeed (Cth: 32)", "", function(txt)
+	local n = tonumber(txt)
+	if n then
+		pcall(function()
+			local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+			if hum then hum.WalkSpeed = n end
+		end)
+	end
+end)
+
+------------------------------------------------------------------
+-- TAB PERFORMA (EXTREME POTATO & BLACK SCREEN)
+------------------------------------------------------------------
+local PotatoBtn = Instance.new("TextButton")
+PotatoBtn.Parent = PerfTab
+PotatoBtn.Size = UDim2.new(1, -5, 0, 34)
+PotatoBtn.BackgroundColor3 = Color3.fromRGB(80, 255, 200)
+PotatoBtn.Text = "⚡ Extreme Potato & Min Render"
+PotatoBtn.TextColor3 = Color3.fromRGB(12, 16, 26)
+PotatoBtn.Font = Enum.Font.GothamBold
+PotatoBtn.TextSize = 11
+PotatoBtn.ZIndex = 13
+
+local ptc = Instance.new("UICorner")
+ptc.CornerRadius = UDim.new(0, 6)
+ptc.Parent = PotatoBtn
+
+PotatoBtn.MouseButton1Click:Connect(function()
+	pcall(function()
+		Lighting.GlobalShadows = false
+		Lighting.FogEnd = 100
+		Lighting.FogStart = 0
+		Lighting.Brightness = 2
+		settings().Rendering.QualityLevel = Enum.QualityLevel.Level01
+		LocalPlayer.CameraMaxZoomDistance = 30
+		LocalPlayer.CameraMinZoomDistance = 5
+
+		for _, v in ipairs(Lighting:GetChildren()) do
+			if v:IsA("PostEffect") or v:IsA("Sky") or v:IsA("Atmosphere") then
+				v:Destroy()
+			end
+		end
+
+		for _, v in ipairs(Workspace:GetDescendants()) do
+			pcall(function()
+				if v:IsA("ParticleEmitter") or v:IsA("Trail") or v:IsA("Beam") or v:IsA("Fire") or v:IsA("Smoke") or v:IsA("Sparkles") or v:IsA("Decal") or v:IsA("Texture") then
+					v:Destroy()
+				elseif v:IsA("BasePart") then
+					v.Material = Enum.Material.SmoothPlastic
+					v.Reflectance = 0
+					v.CastShadow = false
+				end
+			end)
+		end
+
+		local terrain = Workspace:FindFirstChildOfClass("Terrain")
+		if terrain then
+			terrain.WaterWaveSize = 0
+			terrain.WaterWaveSpeed = 0
+			terrain.WaterTransparency = 1
+			terrain.WaterReflectance = 0
+			pcall(function() sethiddenproperty(terrain, "Decoration", false) end)
+		end
+	end)
+	PotatoBtn.Text = "✅ Mode Potato Aktif!"
+end)
+
+local BlackGui = nil
+local BlackBtn = Instance.new("TextButton")
+BlackBtn.Parent = PerfTab
+BlackBtn.Size = UDim2.new(1, -5, 0, 34)
+BlackBtn.BackgroundColor3 = Color3.fromRGB(18, 24, 38)
+BlackBtn.Text = "🌙 Black Screen (Battery Saver)"
+BlackBtn.TextColor3 = Color3.fromRGB(210, 225, 240)
+BlackBtn.Font = Enum.Font.GothamBold
+BlackBtn.TextSize = 11
+BlackBtn.ZIndex = 13
+
+local bbc = Instance.new("UICorner")
+bbc.CornerRadius = UDim.new(0, 6)
+bbc.Parent = BlackBtn
+
+BlackBtn.MouseButton1Click:Connect(function()
+	if not BlackGui then
+		BlackGui = Instance.new("ScreenGui")
+		BlackGui.Name = "MountRehatBlackScreen"
+		BlackGui.Parent = PlayerGui
+		BlackGui.DisplayOrder = 2147483647
+		BlackGui.IgnoreGuiInset = true
+
+		local bg = Instance.new("Frame")
+		bg.Parent = BlackGui
+		bg.Size = UDim2.new(1, 0, 1, 0)
+		bg.BackgroundColor3 = Color3.fromRGB(6, 9, 15)
+
+		local lbl = Instance.new("TextLabel")
+		lbl.Parent = bg
+		lbl.Size = UDim2.new(1, 0, 0, 50)
+		lbl.Position = UDim2.new(0, 0, 0.45, 0)
+		lbl.BackgroundTransparency = 1
+		lbl.Text = "MOUNT REHAT - BATTERY SAVER\n(Sentuh layar untuk kembali)"
+		lbl.TextColor3 = Color3.fromRGB(80, 150, 255)
+		lbl.Font = Enum.Font.GothamBold
+		lbl.TextSize = 12
+
+		bg.InputBegan:Connect(function()
+			BlackGui.Enabled = false
+		end)
+	else
+		BlackGui.Enabled = true
+	end
+end)
+
+------------------------------------------------------------------
+-- FLOATING BUTTON
+------------------------------------------------------------------
+local Float = Instance.new("ImageButton")
+Float.Parent = Gui
+Float.Size = UDim2.new(0, 44, 0, 44)
+Float.Position = UDim2.new(0, 14, 0, 110)
+Float.BackgroundColor3 = Color3.fromRGB(16, 21, 35)
+Float.Image = "rbxassetid://137785805499299"
+Float.ScaleType = Enum.ScaleType.Crop
+Float.ZIndex = 2147483647
+
+local flCorner = Instance.new("UICorner")
+flCorner.CornerRadius = UDim.new(1, 0)
+flCorner.Parent = Float
+
+local isFloatClick = MakeDraggable(Float, Float)
+Float.MouseButton1Click:Connect(function()
+	if isFloatClick() then
+		Main.Visible = not Main.Visible
+	end
+end)
