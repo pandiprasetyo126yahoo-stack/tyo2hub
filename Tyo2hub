@@ -1,5 +1,5 @@
 -- ==============================================================================
--- TYO HUB V3 - MOUNT REHAT EDITION (AUTO SAVE ALL FITUR + ANTI-LAG FULL)
+-- TYO HUB V3 - MOUNT REHAT EDITION (ANTI-AFK FIXED + AUTO SAVE + ANTI-LAG FULL)
 -- ==============================================================================
 if not game:IsLoaded() then
 	game.Loaded:Wait()
@@ -203,43 +203,72 @@ local PortalCFrame = nil
 local PortalWait = 0.8
 
 ------------------------------------------------------------------
--- ANTI-AFK & AUTO RECONNECT
+-- ANTI-AFK DIPERBAIKI & AUTO RECONNECT
 ------------------------------------------------------------------
-local function TriggerAntiAFKPulse()
+local function SendAntiAFKInputPulse()
 	if not getgenv().MountRehatConfig.AntiAFK then return end
+	local cam = Workspace.CurrentCamera
+	local camCF = cam and cam.CFrame or CFrame.new()
+
+	-- 1. VirtualUser right-click / capture controller
 	pcall(function()
 		VirtualUser:CaptureController()
-		local cam = Workspace.CurrentCamera
-		local cf = cam and cam.CFrame or CFrame.new()
-		VirtualUser:SetKeyDown("0x77")
-		task.wait(0.04)
-		VirtualUser:SetKeyUp("0x77")
-		if cam then
-			cam.CFrame = cf
-		end
+		VirtualUser:ClickButton2(Vector2.zero, camCF)
 	end)
+
+	-- 2. Key pulse ringan via VirtualInputManager jika tersedia (W press + release cepat)
+	if VirtualInputManager then
+		pcall(function()
+			VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.W, false, game)
+			task.wait(0.03)
+			VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.W, false, game)
+		end)
+	end
+
+	-- 3. Jaga kamera tetap stabil pada posisi semula
+	if cam then
+		pcall(function()
+			cam.CFrame = camCF
+		end)
+	end
 end
 
-if not getgenv().MountRehatIdledConnected then
-	getgenv().MountRehatIdledConnected = true
+local function SetupAntiAFKSystem()
+	if getgenv().MountRehatAntiAFKReady then return end
+	getgenv().MountRehatAntiAFKReady = true
+
+	-- Bersihkan koneksi Idled lama jika executor mendukung getconnections
+	pcall(function()
+		if getconnections then
+			for _, conn in ipairs(getconnections(LocalPlayer.Idled)) do
+				if conn.Disable then
+					conn:Disable()
+				elseif conn.Disconnect then
+					conn:Disconnect()
+				end
+			end
+		end
+	end)
+
+	-- Tangkap event Idled dari Roblox
 	LocalPlayer.Idled:Connect(function()
 		if getgenv().MountRehatConfig.AntiAFK then
-			pcall(function()
-				VirtualUser:CaptureController()
-				VirtualUser:ClickButton2(Vector2.zero, Workspace.CurrentCamera and Workspace.CurrentCamera.CFrame or CFrame.new())
-			end)
+			SendAntiAFKInputPulse()
+		end
+	end)
+
+	-- Loop pulse berkala tiap 45 detik agar timer idle selalu ter-reset
+	task.spawn(function()
+		while true do
+			task.wait(45)
+			if getgenv().MountRehatConfig.AntiAFK then
+				SendAntiAFKInputPulse()
+			end
 		end
 	end)
 end
 
-task.spawn(function()
-	while true do
-		task.wait(50)
-		if getgenv().MountRehatConfig.AntiAFK then
-			TriggerAntiAFKPulse()
-		end
-	end
-end)
+SetupAntiAFKSystem()
 
 task.spawn(function()
 	pcall(function()
@@ -2153,6 +2182,9 @@ end)
 
 AddToggle(PlayerTab, "Anti-AFK", getgenv().MountRehatConfig.AntiAFK, function(v)
 	getgenv().MountRehatConfig.AntiAFK = v
+	if v then
+		SendAntiAFKInputPulse()
+	end
 end, function() return getgenv().MountRehatConfig.AntiAFK end)
 
 local CopyPosBtn = Instance.new("TextButton")
