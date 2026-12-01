@@ -48,6 +48,7 @@ local DefaultConfig = {
 	TradeAutoAccept = false,
 	TradeSlotDelay = 0.12,
 	TradeIntervalSec = 2.0,
+	TradeFilterKeywords = {},
 	-- Konfigurasi Fishing, Sell, Exchange Core & Auto Favorite
 	AutoFishing = true,
 	AutoClickFishingIcon = true,
@@ -874,6 +875,20 @@ local function IsSlotAlreadyChecked(slot)
 	return false
 end
 
+local function MatchesTradeItemFilter(slot)
+	local kwList = getgenv().MountRehatConfig.TradeFilterKeywords
+	if type(kwList) ~= "table" or #kwList == 0 then
+		return true
+	end
+	local blob = CollectGuiTextAndAttributes(slot)
+	for _, kw in ipairs(kwList) do
+		if kw ~= "" and string.find(blob, string.lower(tostring(kw)), 1, true) then
+			return true
+		end
+	end
+	return false
+end
+
 local function FindLeftGridItemSlots(tradeRoot)
 	local slots = {}
 	local seen = {}
@@ -943,7 +958,7 @@ local function ClickLeftGridItemsOnce()
 		if not getgenv().MountRehatConfig.AutoTradeFishAndCore then
 			break
 		end
-		if slot and slot.Parent and slot.Visible and not IsSlotAlreadyChecked(slot) then
+		if slot and slot.Parent and slot.Visible and not IsSlotAlreadyChecked(slot) and MatchesTradeItemFilter(slot) then
 			if ClickGuiObjectAtCenter(slot) then
 				clickedCount = clickedCount + 1
 				task.wait(slotDelay)
@@ -2521,6 +2536,17 @@ AddInput(TradeTab, "Jeda Loop Auto Click (detik, cth: 2.0)", getgenv().MountReha
 	local n = tonumber(txt)
 	if n then getgenv().MountRehatConfig.TradeIntervalSec = math.max(n, 0.5) end
 end, function() return getgenv().MountRehatConfig.TradeIntervalSec end)
+
+AddInput(TradeTab, "Filter Item (kosong = semua, pisah koma)", table.concat(getgenv().MountRehatConfig.TradeFilterKeywords, ", "), function(txt)
+	local list = {}
+	for part in string.gmatch(tostring(txt or ""), "[^,]+") do
+		local cleaned = string.match(part, "^%s*(.-)%s*$")
+		if cleaned and cleaned ~= "" then
+			table.insert(list, cleaned)
+		end
+	end
+	getgenv().MountRehatConfig.TradeFilterKeywords = list
+end, function() return table.concat(getgenv().MountRehatConfig.TradeFilterKeywords, ", ") end)
 
 local TradeNowBtn = Instance.new("TextButton")
 TradeNowBtn.Parent = TradeTab
