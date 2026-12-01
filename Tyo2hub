@@ -1,5 +1,5 @@
 -- ==============================================================================
--- TYO HUB V3 - MOUNT REHAT EDITION (ANTI-AFK FIXED + AUTO SAVE + ANTI-LAG FULL)
+-- TYO HUB V3 - MOUNT REHAT EDITION (AUTO TRADE IKAN & CORE + MANUAL EXTREME LAG)
 -- ==============================================================================
 if not game:IsLoaded() then
 	game.Loaded:Wait()
@@ -40,6 +40,12 @@ local DefaultConfig = {
 	ExtremePotatoMode = false,
 	HideOtherPlayers = true,
 	HideAllPetsAndFish = true,
+	-- Konfigurasi Auto Trade All Ikan & Core
+	AutoTradeFishAndCore = false,
+	TradeTargetName = "",
+	TradeIncludeFish = true,
+	TradeIncludeCore = true,
+	TradeIntervalSec = 8,
 	-- Konfigurasi Fishing, Sell, Exchange Core & Auto Favorite
 	AutoFishing = true,
 	AutoClickFishingIcon = true,
@@ -117,6 +123,8 @@ local function SerializeCurrentConfig()
 			payload[key] = val
 		end
 	end
+	-- Jangan biarkan ExtremePotatoMode auto-aktif saat execute berikutnya
+	payload.ExtremePotatoMode = false
 	return payload
 end
 
@@ -154,6 +162,8 @@ local function ApplyLoadedConfigData(data)
 			end
 		end
 	end
+	-- Pastikan ExtremePotatoMode selalu OFF saat execute awal
+	cfg.ExtremePotatoMode = false
 	return true
 end
 
@@ -175,6 +185,7 @@ local function LoadAllFeaturesNow()
 		loaded = ApplyLoadedConfigData(getgenv().MountRehatSavedCache)
 	end
 
+	getgenv().MountRehatConfig.ExtremePotatoMode = false
 	return loaded
 end
 
@@ -210,13 +221,11 @@ local function SendAntiAFKInputPulse()
 	local cam = Workspace.CurrentCamera
 	local camCF = cam and cam.CFrame or CFrame.new()
 
-	-- 1. VirtualUser right-click / capture controller
 	pcall(function()
 		VirtualUser:CaptureController()
 		VirtualUser:ClickButton2(Vector2.zero, camCF)
 	end)
 
-	-- 2. Key pulse ringan via VirtualInputManager jika tersedia (W press + release cepat)
 	if VirtualInputManager then
 		pcall(function()
 			VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.W, false, game)
@@ -225,7 +234,6 @@ local function SendAntiAFKInputPulse()
 		end)
 	end
 
-	-- 3. Jaga kamera tetap stabil pada posisi semula
 	if cam then
 		pcall(function()
 			cam.CFrame = camCF
@@ -237,7 +245,6 @@ local function SetupAntiAFKSystem()
 	if getgenv().MountRehatAntiAFKReady then return end
 	getgenv().MountRehatAntiAFKReady = true
 
-	-- Bersihkan koneksi Idled lama jika executor mendukung getconnections
 	pcall(function()
 		if getconnections then
 			for _, conn in ipairs(getconnections(LocalPlayer.Idled)) do
@@ -250,14 +257,12 @@ local function SetupAntiAFKSystem()
 		end
 	end)
 
-	-- Tangkap event Idled dari Roblox
 	LocalPlayer.Idled:Connect(function()
 		if getgenv().MountRehatConfig.AntiAFK then
 			SendAntiAFKInputPulse()
 		end
 	end)
 
-	-- Loop pulse berkala tiap 45 detik agar timer idle selalu ter-reset
 	task.spawn(function()
 		while true do
 			task.wait(45)
@@ -440,6 +445,227 @@ local function TriggerNearestSellPrompt()
 
 	return false
 end
+
+------------------------------------------------------------------
+-- AUTO TRADE ALL IKAN & CORE
+------------------------------------------------------------------
+local function IsFishingTool(tool)
+	if not tool or not tool:IsA("Tool") then return false end
+	local n = string.lower(tool.Name)
+	return string.find(n, "rod")
+		or string.find(n, "pancing")
+		or string.find(n, "bamboo")
+		or string.find(n, "withering")
+		or tool:FindFirstChild("Mechanics") ~= nil
+end
+
+local function IsTradeableFishOrCoreName(nameStr)
+	local cfg = getgenv().MountRehatConfig
+	local n = string.lower(tostring(nameStr or ""))
+	if n == "" then return false end
+	if string.find(n, "rod") or string.find(n, "pancing") or string.find(n, "bamboo") or string.find(n, "withering") or string.find(n, "boot") or string.find(n, "boombox") then
+		return false
+	end
+
+	local isCore = string.find(n, "core") ~= nil
+	local isFish = string.find(n, "fish")
+		or string.find(n, "ikan")
+		or string.find(n, "kg")
+		or string.find(n, "savanna")
+		or string.find(n, "hongyoku")
+		or string.find(n, "crocodile")
+		or string.find(n, "obake")
+		or string.find(n, "astralune")
+		or string.find(n, "boss")
+
+	if cfg.TradeIncludeCore and isCore then
+		return true
+	end
+	if cfg.TradeIncludeFish and isFish then
+		return true
+	end
+	return false
+end
+
+local function IsTradeModalOpen()
+	local hubGui = PlayerGui:FindFirstChild("MountRehatHubGui")
+	for _, gui in ipairs(PlayerGui:GetDescendants()) do
+		if hubGui and gui:IsDescendantOf(hubGui) then continue end
+		if (gui:IsA("Frame") or gui:IsA("ScrollingFrame")) and gui.Visible then
+			local n = string.lower(gui.Name)
+			if string.find(n, "trading") or string.find(n, "tradewindow") or string.find(n, "trademodal") then
+				return gui
+			end
+		end
+	end
+	return nil
+end
+
+local function OpenTradeWithTargetPlayer()
+	local cfg = getgenv().MountRehatConfig
+	local targetQuery = string.lower(tostring(cfg.TradeTargetName or ""))
+	targetQuery = string.match(targetQuery, "^%s*(.-)%s*$") or ""
+
+	if IsTradeModalOpen() then
+		return true
+	end
+
+	-- Buka Trade Menu jika belum terbuka
+	if not FindButtonByKeywords({"trade"}, true) then
+		local openTradeBtn = FindButtonByKeywords({"trade menu", "open trade", "trade"}, true)
+		if openTradeBtn then
+			TriggerGuiButton(openTradeBtn)
+			task.wait(0.25)
+		end
+	end
+
+	local hubGui = PlayerGui:FindFirstChild("MountRehatHubGui")
+	local fallbackTradeBtn = nil
+
+	for _, obj in ipairs(PlayerGui:GetDescendants()) do
+		if hubGui and obj:IsDescendantOf(hubGui) then continue end
+		if (obj:IsA("TextButton") or obj:IsA("ImageButton")) and obj.Visible and obj.Active then
+			local btnText = string.lower(obj:IsA("TextButton") and (obj.Text or "") or "")
+			if string.find(btnText, "trade") and not string.find(btnText, "sent") then
+				local parent = obj.Parent
+				local rowBlob = ""
+				if parent then
+					rowBlob = string.lower(parent.Name)
+					for _, d in ipairs(parent:GetDescendants()) do
+						if d:IsA("TextLabel") then
+							rowBlob = rowBlob .. " " .. string.lower(d.Text or "")
+						end
+					end
+				end
+
+				if targetQuery ~= "" then
+					if string.find(rowBlob, targetQuery, 1, true) then
+						TriggerGuiButton(obj)
+						task.wait(0.35)
+						return true
+					end
+				elseif not fallbackTradeBtn then
+					fallbackTradeBtn = obj
+				end
+			end
+		end
+	end
+
+	if fallbackTradeBtn then
+		TriggerGuiButton(fallbackTradeBtn)
+		task.wait(0.35)
+		return true
+	end
+
+	return false
+end
+
+local function AddAllFishAndCoreToActiveTrade()
+	local cfg = getgenv().MountRehatConfig
+	if not cfg.TradeIncludeFish and not cfg.TradeIncludeCore then
+		return 0
+	end
+
+	local addedCount = 0
+	local hubGui = PlayerGui:FindFirstChild("MountRehatHubGui")
+	local clickedSlots = {}
+
+	-- Klik slot item pada UI Trade yang cocok dengan Ikan / Core
+	for _, guiObj in ipairs(PlayerGui:GetDescendants()) do
+		if hubGui and guiObj:IsDescendantOf(hubGui) then continue end
+		if (guiObj:IsA("ImageButton") or guiObj:IsA("TextButton") or guiObj:IsA("Frame")) and guiObj.Visible then
+			local blob = string.lower(guiObj.Name)
+			for _, d in ipairs(guiObj:GetDescendants()) do
+				if d:IsA("TextLabel") then
+					blob = blob .. " " .. string.lower(d.Text or "")
+				end
+			end
+
+			if IsTradeableFishOrCoreName(blob) then
+				local btn = guiObj:IsA("GuiButton") and guiObj or guiObj:FindFirstChildWhichIsA("GuiButton", true)
+				if btn and btn.Visible and btn.Active and not clickedSlots[btn] then
+					clickedSlots[btn] = true
+					TriggerGuiButton(btn)
+					addedCount = addedCount + 1
+					task.wait(0.05)
+				end
+			end
+		end
+	end
+
+	-- Kirim remote trade jika game mengekspos remote add item / add fish / add core
+	local candidateItems = {}
+	local backpack = LocalPlayer:FindFirstChild("Backpack")
+	if backpack then
+		for _, item in ipairs(backpack:GetChildren()) do
+			if item:IsA("Tool") and not IsFishingTool(item) and IsTradeableFishOrCoreName(item.Name) then
+				table.insert(candidateItems, item)
+			end
+		end
+	end
+	if LocalPlayer.Character then
+		for _, item in ipairs(LocalPlayer.Character:GetChildren()) do
+			if item:IsA("Tool") and not IsFishingTool(item) and IsTradeableFishOrCoreName(item.Name) then
+				table.insert(candidateItems, item)
+			end
+		end
+	end
+
+	if #candidateItems > 0 then
+		for _, rem in ipairs(ReplicatedStorage:GetDescendants()) do
+			if rem:IsA("RemoteEvent") or rem:IsA("RemoteFunction") then
+				local rn = string.lower(rem.Name)
+				if string.find(rn, "trade") and (string.find(rn, "add") or string.find(rn, "item") or string.find(rn, "offer")) then
+					for _, item in ipairs(candidateItems) do
+						pcall(function()
+							if rem:IsA("RemoteEvent") then
+								rem:FireServer(item)
+							elseif rem:IsA("RemoteFunction") then
+								rem:InvokeServer(item)
+							end
+						end)
+						task.wait(0.03)
+					end
+					addedCount = math.max(addedCount, #candidateItems)
+					break
+				end
+			end
+		end
+	end
+
+	return addedCount
+end
+
+local function ConfirmTradeIfReady()
+	local acceptBtn = FindButtonByKeywords({"accept", "confirm", "ready"}, true)
+	if acceptBtn then
+		TriggerGuiButton(acceptBtn)
+		return true
+	end
+	return false
+end
+
+local function RunAutoTradeFishAndCoreOnce()
+	pcall(function()
+		OpenTradeWithTargetPlayer()
+		task.wait(0.25)
+		AddAllFishAndCoreToActiveTrade()
+		task.wait(0.25)
+		ConfirmTradeIfReady()
+	end)
+end
+
+task.spawn(function()
+	while true do
+		local cfg = getgenv().MountRehatConfig
+		if cfg.AutoTradeFishAndCore then
+			RunAutoTradeFishAndCoreOnce()
+			task.wait(math.max(tonumber(cfg.TradeIntervalSec) or 8, 2))
+		else
+			task.wait(0.6)
+		end
+	end
+end)
 
 ------------------------------------------------------------------
 -- AUTO FAVORIT ITEM EVENT & FORGOTTEN BOSS
@@ -763,16 +989,6 @@ end)
 ------------------------------------------------------------------
 -- AUTO CLICK LOGO PANCING, SKIP ANIM & FISHING ENGINE
 ------------------------------------------------------------------
-local function IsFishingTool(tool)
-	if not tool or not tool:IsA("Tool") then return false end
-	local n = string.lower(tool.Name)
-	return string.find(n, "rod")
-		or string.find(n, "pancing")
-		or string.find(n, "bamboo")
-		or string.find(n, "withering")
-		or tool:FindFirstChild("Mechanics") ~= nil
-end
-
 local function GetEquippedRod()
 	local char = LocalPlayer.Character
 	if not char then return nil end
@@ -930,7 +1146,7 @@ local function ScanFishingRemotesAndButtons()
 	for _, obj in ipairs(ReplicatedStorage:GetDescendants()) do
 		if obj:IsA("RemoteEvent") or obj:IsA("RemoteFunction") then
 			local l = string.lower(obj.Name)
-			if string.find(l, "fish") or string.find(l, "manc") or string.find(l, "rod") or string.find(l, "cast") or string.find(l, "reel") or string.find(l, "mini") or string.find(l, "bite") or string.find(l, "hook") or string.find(l, "sell") or string.find(l, "jual") or string.find(l, "core") or string.find(l, "exchange") or string.find(l, "fav") then
+			if string.find(l, "fish") or string.find(l, "manc") or string.find(l, "rod") or string.find(l, "cast") or string.find(l, "reel") or string.find(l, "mini") or string.find(l, "bite") or string.find(l, "hook") or string.find(l, "sell") or string.find(l, "jual") or string.find(l, "core") or string.find(l, "exchange") or string.find(l, "fav") or string.find(l, "trade") then
 				print("[Remote]", obj:GetFullName(), "(" .. obj.ClassName .. ")")
 			end
 		end
@@ -1429,7 +1645,6 @@ local function ActivateExtremePotatoMode()
 	end)
 
 	HideAllOtherPlayersNow()
-	SaveAllFeaturesNow()
 end
 
 ------------------------------------------------------------------
@@ -1694,7 +1909,7 @@ local function CreateTab(name)
 	page.Size = UDim2.new(1, 0, 1, 0)
 	page.BackgroundTransparency = 1
 	page.Visible = false
-	page.CanvasSize = UDim2.new(0, 0, 4.8, 0)
+	page.CanvasSize = UDim2.new(0, 0, 5.2, 0)
 	page.ScrollBarThickness = 3
 	page.ZIndex = 12
 
@@ -1812,10 +2027,11 @@ local function AddInput(parent, placeholder, defaultVal, onChange, syncGetter)
 end
 
 ------------------------------------------------------------------
--- TAB TELEPORT, FISHING & SELL, SUMMIT, PLAYER, PERFORMA
+-- TAB TELEPORT, FISHING & SELL, TRADE, SUMMIT, PLAYER, PERFORMA
 ------------------------------------------------------------------
 local TpTab = CreateTab("Teleport")
 local FishingTab = CreateTab("Fishing & Sell")
+local TradeTab = CreateTab("Trade")
 local SummitTab = CreateTab("Summit")
 local PlayerTab = CreateTab("Player")
 local PerfTab = CreateTab("Performa")
@@ -2153,6 +2369,49 @@ ScanBtn.MouseButton1Click:Connect(function()
 	ScanBtn.Text = "🔍 Scan Remote & Tombol (Cek Log)"
 end)
 
+------------------------------------------------------------------
+-- TAB TRADE (AUTO TRADE ALL IKAN & CORE)
+------------------------------------------------------------------
+AddToggle(TradeTab, "Auto Trade All Ikan & Core", getgenv().MountRehatConfig.AutoTradeFishAndCore, function(v)
+	getgenv().MountRehatConfig.AutoTradeFishAndCore = v
+end, function() return getgenv().MountRehatConfig.AutoTradeFishAndCore end)
+
+AddInput(TradeTab, "Target Nama Player (kosong = player pertama)", getgenv().MountRehatConfig.TradeTargetName, function(txt)
+	getgenv().MountRehatConfig.TradeTargetName = tostring(txt or "")
+end, function() return getgenv().MountRehatConfig.TradeTargetName end)
+
+AddToggle(TradeTab, "Trade Semua Ikan", getgenv().MountRehatConfig.TradeIncludeFish, function(v)
+	getgenv().MountRehatConfig.TradeIncludeFish = v
+end, function() return getgenv().MountRehatConfig.TradeIncludeFish end)
+
+AddToggle(TradeTab, "Trade Semua Core", getgenv().MountRehatConfig.TradeIncludeCore, function(v)
+	getgenv().MountRehatConfig.TradeIncludeCore = v
+end, function() return getgenv().MountRehatConfig.TradeIncludeCore end)
+
+AddInput(TradeTab, "Jeda Loop Auto Trade (detik, cth: 8)", getgenv().MountRehatConfig.TradeIntervalSec, function(txt)
+	local n = tonumber(txt)
+	if n then getgenv().MountRehatConfig.TradeIntervalSec = math.max(n, 2) end
+end, function() return getgenv().MountRehatConfig.TradeIntervalSec end)
+
+local TradeNowBtn = Instance.new("TextButton")
+TradeNowBtn.Parent = TradeTab
+TradeNowBtn.Size = UDim2.new(1, -5, 0, 34)
+TradeNowBtn.BackgroundColor3 = Color3.fromRGB(80, 255, 200)
+TradeNowBtn.Text = "🤝 Trade All Ikan & Core Sekarang"
+TradeNowBtn.TextColor3 = Color3.fromRGB(12, 16, 26)
+TradeNowBtn.Font = Enum.Font.GothamBold
+TradeNowBtn.TextSize = 11
+TradeNowBtn.ZIndex = 13
+local trbc = Instance.new("UICorner")
+trbc.CornerRadius = UDim.new(0, 6)
+trbc.Parent = TradeNowBtn
+TradeNowBtn.MouseButton1Click:Connect(function()
+	RunAutoTradeFishAndCoreOnce()
+	TradeNowBtn.Text = "✅ Proses Trade Dijalankan!"
+	task.wait(1)
+	TradeNowBtn.Text = "🤝 Trade All Ikan & Core Sekarang"
+end)
+
 AddToggle(SummitTab, "Auto Summit Loop", getgenv().MountRehatConfig.AutoSummit, function(v)
 	getgenv().MountRehatConfig.AutoSummit = v
 	if not v then SetPlatformStand(false) end
@@ -2242,7 +2501,7 @@ LocalPlayer.CharacterAdded:Connect(function(char)
 end)
 
 ------------------------------------------------------------------
--- TAB PERFORMA (AUTO SAVE ALL + EXTREME POTATO + BLACK SCREEN)
+-- TAB PERFORMA (AUTO SAVE ALL + MANUAL EXTREME POTATO + BLACK SCREEN)
 ------------------------------------------------------------------
 AddToggle(PerfTab, "Auto Save All Fitur", getgenv().MountRehatConfig.AutoSaveAll, function(v)
 	getgenv().MountRehatConfig.AutoSaveAll = v
@@ -2313,7 +2572,7 @@ local PotatoBtn = Instance.new("TextButton")
 PotatoBtn.Parent = PerfTab
 PotatoBtn.Size = UDim2.new(1, -5, 0, 34)
 PotatoBtn.BackgroundColor3 = Color3.fromRGB(80, 255, 200)
-PotatoBtn.Text = "⚡ Extreme Potato + Hide Player/Pet/Ikan"
+PotatoBtn.Text = "⚡ Extreme Potato + Hide Player/Pet/Ikan (Manual)"
 PotatoBtn.TextColor3 = Color3.fromRGB(12, 16, 26)
 PotatoBtn.Font = Enum.Font.GothamBold
 PotatoBtn.TextSize = 11
@@ -2401,6 +2660,7 @@ end)
 ------------------------------------------------------------------
 -- SINKRONISASI UI, AUTO SAVE LOOP & JALANKAN FITUR TERSIMPAN
 ------------------------------------------------------------------
+getgenv().MountRehatConfig.ExtremePotatoMode = false
 NotifyConfigSync()
 
 task.spawn(function()
@@ -2411,10 +2671,6 @@ task.spawn(function()
 		end
 	end
 end)
-
-if getgenv().MountRehatConfig.ExtremePotatoMode then
-	ActivateExtremePotatoMode()
-end
 
 if tonumber(getgenv().MountRehatConfig.WalkSpeed) and tonumber(getgenv().MountRehatConfig.WalkSpeed) > 16 then
 	ApplyWalkSpeed(getgenv().MountRehatConfig.WalkSpeed)
