@@ -1,5 +1,5 @@
 -- ==============================================================================
--- TYO HUB V3 - MOUNT REHAT EDITION (FULL SCRIPT: PRIORITY RARITY TRADE + AUTO SAVE + ANTI-AFK)
+-- TYO HUB V3 - MOUNT REHAT EDITION (FULL SCRIPT: AUTO TRADE ALL IKAN & CORE FIXED)
 -- ==============================================================================
 if not game:IsLoaded() then
 	game.Loaded:Wait()
@@ -46,7 +46,7 @@ local DefaultConfig = {
 	TradeIncludeFish = true,
 	TradeIncludeCore = true,
 	TradeAutoAccept = true,
-	TradeIntervalSec = 5,
+	TradeIntervalSec = 3,
 	-- Konfigurasi Fishing, Sell, Exchange Core & Auto Favorite
 	AutoFishing = true,
 	AutoClickFishingIcon = true,
@@ -335,21 +335,38 @@ end
 ------------------------------------------------------------------
 -- HELPER KLIK TOMBOL UI & INTERAKSI NPC
 ------------------------------------------------------------------
+local function FireSignalList(signal)
+	if not signal or not firesignal then return false end
+	local okAny = false
+	pcall(function()
+		if getconnections then
+			for _, conn in ipairs(getconnections(signal)) do
+				if conn.Function then
+					task.spawn(conn.Function)
+					okAny = true
+				end
+			end
+		end
+	end)
+	if not okAny then
+		pcall(function()
+			firesignal(signal)
+			okAny = true
+		end)
+	end
+	return okAny
+end
+
 local function TriggerGuiButton(btn)
 	if not btn then return false end
 	local fired = false
+
 	pcall(function()
-		if firesignal then
-			if btn.MouseButton1Click then
-				firesignal(btn.MouseButton1Click)
-				fired = true
-			elseif btn.Activated then
-				firesignal(btn.Activated)
-				fired = true
-			elseif btn.MouseButton1Down then
-				firesignal(btn.MouseButton1Down)
-				fired = true
-			end
+		if btn:IsA("TextButton") or btn:IsA("ImageButton") then
+			if FireSignalList(btn.MouseButton1Click) then fired = true end
+			if FireSignalList(btn.Activated) then fired = true end
+			if FireSignalList(btn.MouseButton1Down) then fired = true end
+			if FireSignalList(btn.MouseButton1Up) then fired = true end
 		end
 	end)
 
@@ -361,7 +378,7 @@ local function TriggerGuiButton(btn)
 		if centerX > 0 and centerY > 0 then
 			if VirtualInputManager then
 				VirtualInputManager:SendMouseButtonEvent(centerX, centerY, 0, true, game, 1)
-				task.wait(0.02)
+				task.wait(0.015)
 				VirtualInputManager:SendMouseButtonEvent(centerX, centerY, 0, false, game, 1)
 				fired = true
 			end
@@ -380,6 +397,32 @@ local function ClickGuiObjectAtCenter(obj)
 	end
 
 	local fired = false
+	local innerBtn = obj:FindFirstChildWhichIsA("GuiButton", true)
+	if innerBtn then
+		fired = TriggerGuiButton(innerBtn)
+	end
+
+	pcall(function()
+		if getconnections then
+			for _, sigName in ipairs({"InputBegan", "MouseButton1Click", "MouseButton1Down", "Activated"}) do
+				local okSig, sig = pcall(function() return obj[sigName] end)
+				if okSig and sig then
+					for _, conn in ipairs(getconnections(sig)) do
+						if conn.Function then
+							task.spawn(function()
+								pcall(conn.Function, {
+									UserInputType = Enum.UserInputType.MouseButton1,
+									UserInputState = Enum.UserInputState.Begin
+								})
+							end)
+							fired = true
+						end
+					end
+				end
+			end
+		end
+	end)
+
 	pcall(function()
 		local pos = obj.AbsolutePosition
 		local size = obj.AbsoluteSize
@@ -388,7 +431,7 @@ local function ClickGuiObjectAtCenter(obj)
 		if centerX > 0 and centerY > 0 then
 			if VirtualInputManager then
 				VirtualInputManager:SendMouseButtonEvent(centerX, centerY, 0, true, game, 1)
-				task.wait(0.02)
+				task.wait(0.015)
 				VirtualInputManager:SendMouseButtonEvent(centerX, centerY, 0, false, game, 1)
 				fired = true
 			end
@@ -396,13 +439,6 @@ local function ClickGuiObjectAtCenter(obj)
 			fired = true
 		end
 	end)
-
-	if not fired then
-		local innerBtn = obj:FindFirstChildWhichIsA("GuiButton", true)
-		if innerBtn then
-			fired = TriggerGuiButton(innerBtn)
-		end
-	end
 
 	return fired
 end
@@ -631,7 +667,7 @@ task.spawn(function()
 end)
 
 ------------------------------------------------------------------
--- AUTO TRADE ALL IKAN & CORE (PRIORITAS RARITY TERTINGGI DULU)
+-- AUTO TRADE ALL IKAN & CORE (PRIORITAS RARITY TERTINGGI + MULTI-PASS)
 ------------------------------------------------------------------
 local function IsFishingTool(tool)
 	if not tool or not tool:IsA("Tool") then return false end
@@ -836,10 +872,10 @@ local function FindCandidateTradeSlots(tradeRoot)
 	for _, sf in ipairs(tradeRoot:GetDescendants()) do
 		if sf:IsA("ScrollingFrame") and sf.Visible then
 			local sfRelX = (sf.AbsolutePosition.X - rootPos.X) / math.max(rootSize.X, 1)
-			if sfRelX < 0.72 then
+			if sfRelX < 0.78 then
 				for _, child in ipairs(sf:GetChildren()) do
 					if (child:IsA("Frame") or child:IsA("ImageButton") or child:IsA("TextButton") or child:IsA("ImageLabel")) and child.Visible then
-						if not seen[child] and child.AbsoluteSize.X >= 24 and child.AbsoluteSize.Y >= 24 then
+						if not seen[child] and child.AbsoluteSize.X >= 20 and child.AbsoluteSize.Y >= 20 then
 							seen[child] = true
 							table.insert(slots, child)
 						end
@@ -851,11 +887,12 @@ local function FindCandidateTradeSlots(tradeRoot)
 
 	if #slots == 0 then
 		for _, obj in ipairs(tradeRoot:GetDescendants()) do
-			if (obj:IsA("ImageButton") or obj:IsA("TextButton")) and obj.Visible and obj.Active then
+			if (obj:IsA("ImageButton") or obj:IsA("TextButton") or obj:IsA("Frame")) and obj.Visible then
 				local relX = (obj.AbsolutePosition.X - rootPos.X) / math.max(rootSize.X, 1)
 				local txt = string.lower(obj:IsA("TextButton") and (obj.Text or "") or "")
-				if relX < 0.68 and not string.find(txt, "accept") and not string.find(txt, "decline") and not string.find(txt, "trade") then
-					if not seen[obj] and obj.AbsoluteSize.X >= 24 and obj.AbsoluteSize.Y >= 24 then
+				if relX < 0.75 and not string.find(txt, "accept") and not string.find(txt, "decline") and not string.find(txt, "trade") then
+					local hasVisual = obj:FindFirstChildWhichIsA("ImageLabel", true) ~= nil or obj:FindFirstChildWhichIsA("ViewportFrame", true) ~= nil or obj:FindFirstChildWhichIsA("TextLabel", true) ~= nil
+					if hasVisual and not seen[obj] and obj.AbsoluteSize.X >= 24 and obj.AbsoluteSize.Y >= 24 and obj.AbsoluteSize.X <= 140 then
 						seen[obj] = true
 						table.insert(slots, obj)
 					end
@@ -889,6 +926,17 @@ local function ReadCurrentTradeDetailText(tradeRoot)
 	return table.concat(parts, " ")
 end
 
+local function ClickAddConfirmIfPresent(tradeRoot)
+	local addBtn = FindButtonByKeywords({"add", "offer", "confirm", "select"}, true)
+	if addBtn and tradeRoot and addBtn:IsDescendantOf(tradeRoot) then
+		local txt = string.lower(addBtn:IsA("TextButton") and (addBtn.Text or "") or addBtn.Name)
+		if not string.find(txt, "accept") and not string.find(txt, "decline") then
+			TriggerGuiButton(addBtn)
+			task.wait(0.05)
+		end
+	end
+end
+
 local function AddAllFishAndCoreToActiveTrade()
 	local cfg = getgenv().MountRehatConfig
 	if not cfg.TradeIncludeFish and not cfg.TradeIncludeCore then
@@ -901,62 +949,76 @@ local function AddAllFishAndCoreToActiveTrade()
 	end
 
 	local addedCount = 0
-	local slots = FindCandidateTradeSlots(tradeRoot)
-	local prioritizedSlots = {}
-	local unknownSlots = {}
+	local clickedSlots = {}
 
-	for _, slot in ipairs(slots) do
-		if slot and slot.Parent and slot.Visible then
-			local slotBlob = CollectGuiTextAndAttributes(slot)
-			if ClassifyFishOrCore(slotBlob) then
-				table.insert(prioritizedSlots, {
-					slot = slot,
-					blob = slotBlob,
-					score = GetRarityScore(slotBlob)
-				})
-			elseif not IsNonTradeableItemName(slotBlob) then
-				table.insert(unknownSlots, {
-					slot = slot,
-					blob = slotBlob
-				})
-			end
-		end
-	end
+	-- Lakukan hingga 4 putaran agar semua slot ikan & core (termasuk slot yang bergeser setelah masuk offer) tertangkap
+	for _ = 1, 4 do
+		local slots = FindCandidateTradeSlots(tradeRoot)
+		local prioritizedSlots = {}
+		local unknownSlots = {}
+		local foundAnyNew = false
 
-	table.sort(prioritizedSlots, function(a, b)
-		if a.score ~= b.score then
-			return a.score > b.score
-		end
-		return a.slot.AbsolutePosition.Y < b.slot.AbsolutePosition.Y
-	end)
-
-	for _, entry in ipairs(prioritizedSlots) do
-		if entry.slot and entry.slot.Parent and entry.slot.Visible then
-			if ClickGuiObjectAtCenter(entry.slot) then
-				addedCount = addedCount + 1
-				task.wait(0.08)
-			end
-		end
-	end
-
-	for _, entry in ipairs(unknownSlots) do
-		if entry.slot and entry.slot.Parent and entry.slot.Visible then
-			local detailBefore = ReadCurrentTradeDetailText(tradeRoot)
-			if ClickGuiObjectAtCenter(entry.slot) then
-				task.wait(0.06)
-				local detailAfter = ReadCurrentTradeDetailText(tradeRoot)
-				local combinedDetail = entry.blob .. " " .. detailAfter
-				if ClassifyFishOrCore(combinedDetail) then
-					addedCount = addedCount + 1
-					task.wait(0.06)
-				elseif detailAfter ~= detailBefore then
-					ClickGuiObjectAtCenter(entry.slot)
-					task.wait(0.04)
+		for _, slot in ipairs(slots) do
+			if slot and slot.Parent and slot.Visible and not clickedSlots[slot] then
+				local slotBlob = CollectGuiTextAndAttributes(slot)
+				if ClassifyFishOrCore(slotBlob) then
+					table.insert(prioritizedSlots, {
+						slot = slot,
+						blob = slotBlob,
+						score = GetRarityScore(slotBlob)
+					})
+				elseif not IsNonTradeableItemName(slotBlob) then
+					table.insert(unknownSlots, {
+						slot = slot,
+						blob = slotBlob
+					})
 				end
 			end
 		end
+
+		table.sort(prioritizedSlots, function(a, b)
+			if a.score ~= b.score then
+				return a.score > b.score
+			end
+			return a.slot.AbsolutePosition.Y < b.slot.AbsolutePosition.Y
+		end)
+
+		for _, entry in ipairs(prioritizedSlots) do
+			if entry.slot and entry.slot.Parent and entry.slot.Visible and not clickedSlots[entry.slot] then
+				clickedSlots[entry.slot] = true
+				if ClickGuiObjectAtCenter(entry.slot) then
+					ClickAddConfirmIfPresent(tradeRoot)
+					addedCount = addedCount + 1
+					foundAnyNew = true
+					task.wait(0.1)
+				end
+			end
+		end
+
+		for _, entry in ipairs(unknownSlots) do
+			if entry.slot and entry.slot.Parent and entry.slot.Visible and not clickedSlots[entry.slot] then
+				clickedSlots[entry.slot] = true
+				if ClickGuiObjectAtCenter(entry.slot) then
+					task.wait(0.08)
+					local detailText = ReadCurrentTradeDetailText(tradeRoot)
+					local combinedDetail = entry.blob .. " " .. detailText
+					if ClassifyFishOrCore(combinedDetail) or (cfg.TradeIncludeFish and not IsNonTradeableItemName(entry.blob)) then
+						ClickAddConfirmIfPresent(tradeRoot)
+						addedCount = addedCount + 1
+						foundAnyNew = true
+						task.wait(0.08)
+					end
+				end
+			end
+		end
+
+		if not foundAnyNew then
+			break
+		end
+		task.wait(0.12)
 	end
 
+	-- Urutkan juga item di Backpack / Character dari rarity tertinggi sebelum kirim remote trade
 	local candidateItems = {}
 	local function collectTools(container)
 		if not container then return end
@@ -1020,10 +1082,12 @@ end
 local function RunAutoTradeFishAndCoreOnce()
 	pcall(function()
 		OpenTradeWithTargetPlayer()
+		task.wait(0.15)
+		local added = AddAllFishAndCoreToActiveTrade()
 		task.wait(0.2)
-		AddAllFishAndCoreToActiveTrade()
-		task.wait(0.2)
-		ConfirmTradeIfReady()
+		if added > 0 then
+			ConfirmTradeIfReady()
+		end
 	end)
 end
 
@@ -1032,7 +1096,7 @@ task.spawn(function()
 		local cfg = getgenv().MountRehatConfig
 		if cfg.AutoTradeFishAndCore then
 			RunAutoTradeFishAndCoreOnce()
-			task.wait(math.max(tonumber(cfg.TradeIntervalSec) or 5, 1.5))
+			task.wait(math.max(tonumber(cfg.TradeIntervalSec) or 3, 1.0))
 		else
 			task.wait(0.5)
 		end
@@ -2611,9 +2675,9 @@ AddToggle(TradeTab, "Auto Accept Trade", getgenv().MountRehatConfig.TradeAutoAcc
 	getgenv().MountRehatConfig.TradeAutoAccept = v
 end, function() return getgenv().MountRehatConfig.TradeAutoAccept end)
 
-AddInput(TradeTab, "Jeda Loop Auto Trade (detik, cth: 5)", getgenv().MountRehatConfig.TradeIntervalSec, function(txt)
+AddInput(TradeTab, "Jeda Loop Auto Trade (detik, cth: 3)", getgenv().MountRehatConfig.TradeIntervalSec, function(txt)
 	local n = tonumber(txt)
-	if n then getgenv().MountRehatConfig.TradeIntervalSec = math.max(n, 1.5) end
+	if n then getgenv().MountRehatConfig.TradeIntervalSec = math.max(n, 1.0) end
 end, function() return getgenv().MountRehatConfig.TradeIntervalSec end)
 
 local TradeNowBtn = Instance.new("TextButton")
