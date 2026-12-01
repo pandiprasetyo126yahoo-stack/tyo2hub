@@ -1,5 +1,5 @@
 -- ==============================================================================
--- TYO HUB V3 - MOUNT REHAT EDITION (FULL SCRIPT: SLOT TRADE + ANTI-SINK AUTO TP)
+-- TYO HUB V3 - MOUNT REHAT EDITION (FULL SCRIPT: AUTO CLICK ITEM KIRI + ANTI-SINK AUTO TP)
 -- ==============================================================================
 if not game:IsLoaded() then
 	game.Loaded:Wait()
@@ -40,14 +40,14 @@ local DefaultConfig = {
 	ExtremePotatoMode = false,
 	HideOtherPlayers = true,
 	HideAllPetsAndFish = true,
-	-- Konfigurasi Auto Trade Tiap Slot + Accept + Confirm
+	-- Konfigurasi Auto Trade (Auto Click Item di Kotak Kiri / Centang)
 	AutoTradeFishAndCore = false,
 	TradeTargetName = "",
 	TradeIncludeFish = true,
 	TradeIncludeCore = true,
-	TradeAutoAccept = true,
+	TradeAutoAccept = false,
 	TradeSlotDelay = 0.12,
-	TradeIntervalSec = 2.5,
+	TradeIntervalSec = 2.0,
 	-- Konfigurasi Fishing, Sell, Exchange Core & Auto Favorite
 	AutoFishing = true,
 	AutoClickFishingIcon = true,
@@ -785,7 +785,7 @@ task.spawn(function()
 end)
 
 ------------------------------------------------------------------
--- AUTO TRADE TIAP SLOT (BERURUTAN PER SLOT + ACCEPT + CONFIRM)
+-- AUTO TRADE: AUTO CLICK ITEM DI KOTAK KIRI (CENTANG)
 ------------------------------------------------------------------
 local function IsFishingTool(tool)
 	if not tool or not tool:IsA("Tool") then return false end
@@ -817,28 +817,6 @@ local function CollectGuiTextAndAttributes(obj)
 	return table.concat(parts, " ")
 end
 
-local function GetSlotRarityRank(slot)
-	local blob = CollectGuiTextAndAttributes(slot)
-	if string.find(blob, "secret") or string.find(blob, "forgotten") or string.find(blob, "astralune") or string.find(blob, "boss") then
-		return 100
-	elseif string.find(blob, "mythic") or string.find(blob, "radiant") or string.find(blob, "savanna") or string.find(blob, "hongyoku") or string.find(blob, "obake") or string.find(blob, "crocodile") then
-		return 80
-	elseif string.find(blob, "legendary") or string.find(blob, "crown") then
-		return 60
-	elseif string.find(blob, "epic") then
-		return 45
-	elseif string.find(blob, "rare") then
-		return 30
-	elseif string.find(blob, "core") then
-		return 25
-	elseif string.find(blob, "uncommon") then
-		return 15
-	elseif string.find(blob, "common") then
-		return 5
-	end
-	return 10
-end
-
 local function GetTradingWindowRoot()
 	local hubGui = PlayerGui:FindFirstChild("MountRehatHubGui")
 	local bestRoot = nil
@@ -850,9 +828,8 @@ local function GetTradingWindowRoot()
 			local blob = CollectGuiTextAndAttributes(gui)
 			local score = 0
 			if string.find(blob, "trading") then score = score + 6 end
-			if string.find(blob, "accept") then score = score + 4 end
-			if string.find(blob, "confirm") then score = score + 4 end
-			if string.find(blob, "player is ready") then score = score + 4 end
+			if string.find(blob, "search for an item") then score = score + 5 end
+			if string.find(blob, "accept") then score = score + 3 end
 			if string.find(blob, "decline") then score = score + 3 end
 			if score > bestScore then
 				bestScore = score
@@ -864,50 +841,53 @@ local function GetTradingWindowRoot()
 	return bestScore >= 4 and bestRoot or nil
 end
 
-local function FindTradeActionButton(tradeRoot, keywords)
-	if not tradeRoot then return nil end
-	for _, obj in ipairs(tradeRoot:GetDescendants()) do
-		if (obj:IsA("TextButton") or obj:IsA("ImageButton")) and obj.Visible and obj.Active then
-			local blob = string.lower(obj.Name .. " " .. (obj:IsA("TextButton") and (obj.Text or "") or ""))
-			for _, d in ipairs(obj:GetDescendants()) do
-				if d:IsA("TextLabel") and d.Text then
-					blob = blob .. " " .. string.lower(d.Text)
-				end
-			end
-			for _, kw in ipairs(keywords) do
-				if string.find(blob, string.lower(kw), 1, true) then
-					return obj
-				end
-			end
+local function IsNonItemSlotControl(obj)
+	local txt = string.lower(obj:IsA("TextButton") and (obj.Text or "") or obj.Name)
+	for _, d in ipairs(obj:GetDescendants()) do
+		if d:IsA("TextLabel") and d.Text and d.Text ~= "" then
+			txt = txt .. " " .. string.lower(d.Text)
 		end
 	end
-	return nil
-end
-
-local function IsControlOrNonSlotButton(obj)
-	local txt = string.lower(obj:IsA("TextButton") and (obj.Text or "") or obj.Name)
 	return string.find(txt, "accept")
 		or string.find(txt, "confirm")
 		or string.find(txt, "decline")
 		or string.find(txt, "player is ready")
 		or string.find(txt, "close")
 		or string.find(txt, "exit")
-		or string.find(txt, "search")
+		or string.find(txt, "search for an item")
 end
 
-local function FindAllTradeSlotsInOrder(tradeRoot)
+local function IsSlotAlreadyChecked(slot)
+	for _, d in ipairs(slot:GetDescendants()) do
+		if d:IsA("ImageLabel") or d:IsA("ImageButton") then
+			local n = string.lower(d.Name)
+			if (string.find(n, "check") or string.find(n, "tick") or string.find(n, "select")) and d.Visible then
+				return true
+			end
+		elseif d:IsA("TextLabel") then
+			local t = string.lower(d.Text or "")
+			if (t == "✓" or t == "✔" or string.find(t, "check")) and d.Visible then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+local function FindLeftGridItemSlots(tradeRoot)
 	local slots = {}
 	local seen = {}
 	local rootPos = tradeRoot.AbsolutePosition
 	local rootSize = tradeRoot.AbsoluteSize
 
+	-- Prioritas 1: ScrollingFrame di area kiri window Trading (grid item + Search bar)
 	for _, sf in ipairs(tradeRoot:GetDescendants()) do
 		if sf:IsA("ScrollingFrame") and sf.Visible then
 			local sfRelX = (sf.AbsolutePosition.X - rootPos.X) / math.max(rootSize.X, 1)
-			if sfRelX < 0.82 then
+			if sfRelX < 0.75 then
 				for _, child in ipairs(sf:GetChildren()) do
 					if (child:IsA("Frame") or child:IsA("ImageButton") or child:IsA("TextButton") or child:IsA("ImageLabel")) and child.Visible then
-						if not seen[child] and not IsControlOrNonSlotButton(child) and child.AbsoluteSize.X >= 20 and child.AbsoluteSize.Y >= 20 then
+						if not seen[child] and not IsNonItemSlotControl(child) and child.AbsoluteSize.X >= 16 and child.AbsoluteSize.Y >= 16 then
 							seen[child] = true
 							table.insert(slots, child)
 						end
@@ -917,15 +897,16 @@ local function FindAllTradeSlotsInOrder(tradeRoot)
 		end
 	end
 
+	-- Prioritas 2: Fallback elemen kotak item di area kiri bawah jika tidak memakai ScrollingFrame
 	if #slots == 0 then
 		for _, obj in ipairs(tradeRoot:GetDescendants()) do
 			if (obj:IsA("ImageButton") or obj:IsA("TextButton") or obj:IsA("Frame")) and obj.Visible then
+				local relX = (obj.AbsolutePosition.X - rootPos.X) / math.max(rootSize.X, 1)
 				local relY = (obj.AbsolutePosition.Y - rootPos.Y) / math.max(rootSize.Y, 1)
-				if relY > 0.42 and not IsControlOrNonSlotButton(obj) then
+				if relX < 0.72 and relY > 0.35 and not IsNonItemSlotControl(obj) then
 					local hasVisual = obj:FindFirstChildWhichIsA("ImageLabel", true) ~= nil
 						or obj:FindFirstChildWhichIsA("ViewportFrame", true) ~= nil
-						or obj:FindFirstChildWhichIsA("TextLabel", true) ~= nil
-					if hasVisual and not seen[obj] and obj.AbsoluteSize.X >= 24 and obj.AbsoluteSize.Y >= 24 and obj.AbsoluteSize.X <= 150 then
+					if hasVisual and not seen[obj] and obj.AbsoluteSize.X >= 18 and obj.AbsoluteSize.Y >= 18 and obj.AbsoluteSize.X <= 160 then
 						seen[obj] = true
 						table.insert(slots, obj)
 					end
@@ -934,12 +915,8 @@ local function FindAllTradeSlotsInOrder(tradeRoot)
 		end
 	end
 
+	-- Urutkan dari kiri ke kanan, atas ke bawah sesuai grid item kiri
 	table.sort(slots, function(a, b)
-		local ra = GetSlotRarityRank(a)
-		local rb = GetSlotRarityRank(b)
-		if ra ~= rb then
-			return ra > rb
-		end
 		local ay = math.floor(a.AbsolutePosition.Y / 16)
 		local by = math.floor(b.AbsolutePosition.Y / 16)
 		if ay ~= by then
@@ -951,7 +928,7 @@ local function FindAllTradeSlotsInOrder(tradeRoot)
 	return slots
 end
 
-local function SelectEverySlotInTradeWindow()
+local function ClickLeftGridItemsOnce()
 	local tradeRoot = GetTradingWindowRoot()
 	if not tradeRoot then
 		return 0
@@ -959,68 +936,27 @@ local function SelectEverySlotInTradeWindow()
 
 	local c = getgenv().MountRehatConfig
 	local slotDelay = math.max(tonumber(c.TradeSlotDelay) or 0.12, 0.04)
-	local clickedSet = {}
-	local clickedTotal = 0
+	local clickedCount = 0
+	local slots = FindLeftGridItemSlots(tradeRoot)
 
-	for _ = 1, 5 do
-		local slots = FindAllTradeSlotsInOrder(tradeRoot)
-		local clickedThisPass = 0
-
-		for _, slot in ipairs(slots) do
-			if not getgenv().MountRehatConfig.AutoTradeFishAndCore then
-				break
-			end
-			if slot and slot.Parent and slot.Visible and not clickedSet[slot] then
-				clickedSet[slot] = true
-				if ClickGuiObjectAtCenter(slot) then
-					clickedTotal = clickedTotal + 1
-					clickedThisPass = clickedThisPass + 1
-					task.wait(slotDelay)
-				end
-			end
-		end
-
-		if clickedThisPass == 0 then
+	for _, slot in ipairs(slots) do
+		if not getgenv().MountRehatConfig.AutoTradeFishAndCore then
 			break
 		end
-		task.wait(0.12)
-	end
-
-	return clickedTotal
-end
-
-local function ConfirmTradeIfReady()
-	if not getgenv().MountRehatConfig.TradeAutoAccept then
-		return false
-	end
-	local tradeRoot = GetTradingWindowRoot()
-	if not tradeRoot then return false end
-
-	local acceptBtn = FindTradeActionButton(tradeRoot, {"accept"})
-	if acceptBtn then
-		TriggerGuiButton(acceptBtn)
-		task.wait(0.25)
-	end
-
-	for _ = 1, 5 do
-		local confirmBtn = FindTradeActionButton(tradeRoot, {"confirm"})
-		if confirmBtn then
-			TriggerGuiButton(confirmBtn)
-			return true
+		if slot and slot.Parent and slot.Visible and not IsSlotAlreadyChecked(slot) then
+			if ClickGuiObjectAtCenter(slot) then
+				clickedCount = clickedCount + 1
+				task.wait(slotDelay)
+			end
 		end
-		task.wait(0.2)
 	end
 
-	return acceptBtn ~= nil
+	return clickedCount
 end
 
 local function RunAutoTradeFishAndCoreOnce()
 	pcall(function()
-		local clickedCount = SelectEverySlotInTradeWindow()
-		task.wait(0.15)
-		if clickedCount > 0 then
-			ConfirmTradeIfReady()
-		end
+		ClickLeftGridItemsOnce()
 	end)
 end
 
@@ -1029,7 +965,7 @@ task.spawn(function()
 		local cfg = getgenv().MountRehatConfig
 		if cfg.AutoTradeFishAndCore then
 			RunAutoTradeFishAndCoreOnce()
-			task.wait(math.max(tonumber(cfg.TradeIntervalSec) or 2.5, 1.0))
+			task.wait(math.max(tonumber(cfg.TradeIntervalSec) or 2.0, 0.5))
 		else
 			task.wait(0.5)
 		end
@@ -2570,31 +2506,27 @@ ScanBtn.MouseButton1Click:Connect(function()
 end)
 
 ------------------------------------------------------------------
--- TAB TRADE (AUTO PILIH TIAP SLOT + ACCEPT + CONFIRM)
+-- TAB TRADE (AUTO CLICK ITEM DI KOTAK KIRI / CENTANG)
 ------------------------------------------------------------------
-AddToggle(TradeTab, "Auto Trade Tiap Slot", getgenv().MountRehatConfig.AutoTradeFishAndCore, function(v)
+AddToggle(TradeTab, "Auto Click Item Kotak Kiri", getgenv().MountRehatConfig.AutoTradeFishAndCore, function(v)
 	getgenv().MountRehatConfig.AutoTradeFishAndCore = v
 end, function() return getgenv().MountRehatConfig.AutoTradeFishAndCore end)
 
-AddInput(TradeTab, "Jeda Klik Tiap Slot (detik, cth: 0.12)", getgenv().MountRehatConfig.TradeSlotDelay, function(txt)
+AddInput(TradeTab, "Jeda Klik Item (detik, cth: 0.12)", getgenv().MountRehatConfig.TradeSlotDelay, function(txt)
 	local n = tonumber(txt)
 	if n then getgenv().MountRehatConfig.TradeSlotDelay = math.max(n, 0.04) end
 end, function() return getgenv().MountRehatConfig.TradeSlotDelay end)
 
-AddToggle(TradeTab, "Auto Accept & Confirm", getgenv().MountRehatConfig.TradeAutoAccept, function(v)
-	getgenv().MountRehatConfig.TradeAutoAccept = v
-end, function() return getgenv().MountRehatConfig.TradeAutoAccept end)
-
-AddInput(TradeTab, "Jeda Loop Auto Trade (detik, cth: 2.5)", getgenv().MountRehatConfig.TradeIntervalSec, function(txt)
+AddInput(TradeTab, "Jeda Loop Auto Click (detik, cth: 2.0)", getgenv().MountRehatConfig.TradeIntervalSec, function(txt)
 	local n = tonumber(txt)
-	if n then getgenv().MountRehatConfig.TradeIntervalSec = math.max(n, 1.0) end
+	if n then getgenv().MountRehatConfig.TradeIntervalSec = math.max(n, 0.5) end
 end, function() return getgenv().MountRehatConfig.TradeIntervalSec end)
 
 local TradeNowBtn = Instance.new("TextButton")
 TradeNowBtn.Parent = TradeTab
 TradeNowBtn.Size = UDim2.new(1, -5, 0, 34)
 TradeNowBtn.BackgroundColor3 = Color3.fromRGB(80, 255, 200)
-TradeNowBtn.Text = "🤝 Auto Pilih Tiap Slot Sekarang"
+TradeNowBtn.Text = "☑️ Click Item Kotak Kiri Sekarang"
 TradeNowBtn.TextColor3 = Color3.fromRGB(12, 16, 26)
 TradeNowBtn.Font = Enum.Font.GothamBold
 TradeNowBtn.TextSize = 11
@@ -2604,9 +2536,9 @@ trbc.CornerRadius = UDim.new(0, 6)
 trbc.Parent = TradeNowBtn
 TradeNowBtn.MouseButton1Click:Connect(function()
 	RunAutoTradeFishAndCoreOnce()
-	TradeNowBtn.Text = "✅ Pilih Tiap Slot Dijalankan!"
+	TradeNowBtn.Text = "✅ Item Kotak Kiri Diklik!"
 	task.wait(1)
-	TradeNowBtn.Text = "🤝 Auto Pilih Tiap Slot Sekarang"
+	TradeNowBtn.Text = "☑️ Click Item Kotak Kiri Sekarang"
 end)
 
 AddToggle(SummitTab, "Auto Summit Loop", getgenv().MountRehatConfig.AutoSummit, function(v)
