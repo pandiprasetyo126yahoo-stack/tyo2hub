@@ -1,5 +1,5 @@
 -- ==============================================================================
--- TYO HUB V3 - MOUNT REHAT EDITION (TELEPORT, PLAYER, AUTO FAVORIT & PERFORMA)
+-- TYO HUB V3 - MOUNT REHAT EDITION (TELEPORT, PLAYER & PERFORMA)
 -- ==============================================================================
 if not game:IsLoaded() then
 	game.Loaded:Wait()
@@ -12,12 +12,11 @@ end
 getgenv().MountRehatHubLoaded = true
 
 local Players = game:GetService("Players")
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local HttpService = game:GetService("HttpService")
 local VirtualUser = game:GetService("VirtualUser")
-local VirtualInputManager = pcall(function() return game:GetService("VirtualInputManager") end) and game:GetService("VirtualInputManager") or nil
 local CoreGui = game:GetService("CoreGui")
 local UIS = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
 local TeleportService = game:GetService("TeleportService")
 local Stats = game:GetService("Stats")
 local Lighting = game:GetService("Lighting")
@@ -26,42 +25,12 @@ local LocalPlayer = Players.LocalPlayer
 local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
 
 ------------------------------------------------------------------
--- DAFTAR CORE TARGET AUTO FAVORIT
-------------------------------------------------------------------
-local CoreFavList = {
-	"Heavenly",
-	"Void",
-	"Elemental",
-	"Fairy Dust",
-	"Strawberry",
-	"Binary",
-	"Cupid",
-	"Heartbreaker",
-	"Moon Fragment",
-	"Corrupt",
-	"Galaxy",
-	"Gemstone",
-	"Midnight",
-	"Fire",
-	"Solar",
-	"8-Bit",
-	"Haunted"
-}
-
-local function BuildDefaultCoreFavMap()
-	local map = {}
-	for _, coreName in ipairs(CoreFavList) do
-		map[coreName] = true
-	end
-	return map
-end
-
-------------------------------------------------------------------
 -- KONFIGURASI DEFAULT MOUNT REHAT
 ------------------------------------------------------------------
 local DefaultConfig = {
 	AutoSaveAll = true,
 	AntiAFK = true,
+	LockPosWhileFishing = true,
 	ShowCoordHud = false,
 	ExtremePotatoMode = false,
 	HideOtherPlayers = true,
@@ -69,16 +38,7 @@ local DefaultConfig = {
 	AutoTp1Min = true,
 	AutoTpIntervalSec = 60,
 	SelectedTpName = "Spot Kolam Patung (-6804.2, -8901.9)",
-	WalkSpeed = 16,
-	AutoFavHuntTargets = true,
-	FavHongyoku = true,
-	FavCrocodile = true,
-	FavObake = true,
-	FavCrown = true,
-	AutoFavCoreTargets = true,
-	FavCores = BuildDefaultCoreFavMap(),
-	AutoUnfavAllCore = false,
-	AutoUnfavAllFish = false
+	WalkSpeed = 16
 }
 
 local function CloneTable(tbl)
@@ -113,22 +73,7 @@ local function NotifyConfigSync()
 	end
 end
 
-local function EnsureFavCoresTable()
-	local cfg = getgenv().MountRehatConfig
-	if not cfg then return end
-	if type(cfg.FavCores) ~= "table" then
-		cfg.FavCores = BuildDefaultCoreFavMap()
-	else
-		for _, coreName in ipairs(CoreFavList) do
-			if cfg.FavCores[coreName] == nil then
-				cfg.FavCores[coreName] = true
-			end
-		end
-	end
-end
-
 local function SerializeCurrentConfig()
-	EnsureFavCoresTable()
 	local cfg = getgenv().MountRehatConfig
 	local payload = {}
 	for key in pairs(DefaultConfig) do
@@ -177,7 +122,6 @@ local function ApplyLoadedConfigData(data)
 			end
 		end
 	end
-	EnsureFavCoresTable()
 	cfg.ExtremePotatoMode = false
 	return true
 end
@@ -200,7 +144,6 @@ local function LoadAllFeaturesNow()
 		loaded = ApplyLoadedConfigData(getgenv().MountRehatSavedCache)
 	end
 
-	EnsureFavCoresTable()
 	getgenv().MountRehatConfig.ExtremePotatoMode = false
 	return loaded
 end
@@ -220,585 +163,85 @@ local PulauTerpencilSpots = {
 }
 
 ------------------------------------------------------------------
--- AUTO FAVORIT & AUTO UNFAVORIT TERPISAH (FIXED V3)
+-- ANTI MAJU SENDIRI PAS MANCING (LOCK POSISI & ZERO VELOCITY)
 ------------------------------------------------------------------
-local FavoritedCache = {}
-local UnfavoritedCooldown = {}
-local FavoriteRemotesCache = nil
-local RemoteSpyActive = false
-local FavOperationBusy = false
+local FishingAnchorCFrame = nil
+local IsTeleportingNow = false
+local TeleportSettleUntil = 0
 
-local function GetItemCombinedDescriptor(item)
-	if not item then return "" end
-	local parts = {tostring(item.Name or "")}
+local function IsPlayerHoldingOrFishing()
+	local char = LocalPlayer.Character
+	if not char then return false end
 
-	for _, attrName in ipairs({
-		"Core", "CoreType", "CoreName", "Mutation", "Mutasi", "Variant",
-		"Type", "Category", "ItemType", "Trait", "Element", "ItemName",
-		"DisplayName", "Tag", "Rarity", "FishName", "Species"
-	}) do
-		local val = item:GetAttribute(attrName)
-		if val ~= nil and tostring(val) ~= "" then
-			table.insert(parts, tostring(val))
-		end
-	end
-
-	for _, desc in ipairs(item:GetDescendants()) do
-		if desc:IsA("StringValue") then
-			local ln = string.lower(desc.Name)
-			if string.find(ln, "core", 1, true)
-				or string.find(ln, "mutat", 1, true)
-				or string.find(ln, "mutas", 1, true)
-				or string.find(ln, "varia", 1, true)
-				or string.find(ln, "type", 1, true)
-				or string.find(ln, "category", 1, true)
-				or string.find(ln, "name", 1, true)
-				or string.find(ln, "fish", 1, true)
-				or string.find(ln, "tag", 1, true) then
-				if tostring(desc.Value) ~= "" then
-					table.insert(parts, tostring(desc.Value))
-				end
-			end
-		elseif desc:IsA("TextLabel") or desc:IsA("TextButton") then
-			if desc.Text ~= nil and desc.Text ~= "" then
-				table.insert(parts, tostring(desc.Text))
+	for _, child in ipairs(char:GetChildren()) do
+		if child:IsA("Tool") then
+			local n = string.lower(child.Name)
+			if string.find(n, "rod", 1, true)
+				or string.find(n, "pancing", 1, true)
+				or string.find(n, "bamboo", 1, true)
+				or string.find(n, "withering", 1, true)
+				or child:FindFirstChild("Mechanics") ~= nil then
+				return true
 			end
 		end
 	end
 
-	return string.lower(table.concat(parts, " "))
-end
+	if char:GetAttribute("Fishing") == true or char:GetAttribute("IsFishing") == true or LocalPlayer:GetAttribute("Fishing") == true then
+		return true
+	end
 
-local function IsRodOrNonItem(item)
-	if not item then return true end
-	local n = string.lower(tostring(item.Name or ""))
-	if string.find(n, "rod", 1, true)
-		or string.find(n, "pancing", 1, true)
-		or string.find(n, "bamboo", 1, true)
-		or string.find(n, "withering", 1, true)
-		or string.find(n, "boot", 1, true)
-		or string.find(n, "boombox", 1, true)
-		or string.find(n, "potion", 1, true)
-		or string.find(n, "bait", 1, true)
-		or string.find(n, "umpan", 1, true) then
-		return true
-	end
-	if item:IsA("Tool") and item:FindFirstChild("Mechanics") ~= nil then
-		return true
-	end
 	return false
 end
 
-local function IsCoreItem(item)
-	if not item or IsRodOrNonItem(item) then return false end
-	local descLower = GetItemCombinedDescriptor(item)
-	local nameLower = string.lower(tostring(item.Name or ""))
-	local fullLower = string.lower(item:GetFullName())
-
-	if string.find(nameLower, "core", 1, true)
-		or string.find(descLower, "core", 1, true)
-		or string.find(fullLower, "cores", 1, true) then
-		return true
-	end
-
-	for _, coreName in ipairs(CoreFavList) do
-		local keyLower = string.lower(coreName)
-		if string.find(nameLower, keyLower, 1, true) or string.find(descLower, keyLower, 1, true) then
-			return true
+local function ZeroCharacterVelocity(char)
+	if not char then return end
+	for _, part in ipairs(char:GetDescendants()) do
+		if part:IsA("BasePart") then
+			part.AssemblyLinearVelocity = Vector3.zero
+			part.AssemblyAngularVelocity = Vector3.zero
 		end
 	end
-
-	return false
 end
 
-local function IsFishItem(item)
-	if not item or IsRodOrNonItem(item) then return false end
-	if IsCoreItem(item) then return false end
-
-	local descLower = GetItemCombinedDescriptor(item)
-	local nameLower = string.lower(tostring(item.Name or ""))
-	local fullLower = string.lower(item:GetFullName())
-
-	if string.find(nameLower, "fish", 1, true)
-		or string.find(nameLower, "ikan", 1, true)
-		or string.find(nameLower, "caught", 1, true)
-		or string.find(nameLower, "catch", 1, true)
-		or string.find(nameLower, "crocodile", 1, true)
-		or string.find(nameLower, "obake", 1, true)
-		or string.find(nameLower, "astralune", 1, true)
-		or string.find(descLower, "fish", 1, true)
-		or string.find(descLower, "ikan", 1, true)
-		or string.find(descLower, "kg", 1, true)
-		or string.find(fullLower, "fish", 1, true) then
-		return true
-	end
-
-	if item:GetAttribute("Weight") ~= nil or item:GetAttribute("Kg") ~= nil or item:FindFirstChild("Weight") ~= nil then
-		return true
-	end
-
-	if item:IsA("Tool") then
-		if not string.find(nameLower, "hongyoku", 1, true) and not string.find(nameLower, "crown", 1, true) then
-			return true
-		end
-	end
-
-	return false
-end
-
-local function IsTargetFavoriteItem(item)
-	if not item then return false end
+RunService.Heartbeat:Connect(function()
+	if IsTeleportingNow or tick() < TeleportSettleUntil then return end
 	local cfg = getgenv().MountRehatConfig
-	if not cfg then return false end
-	EnsureFavCoresTable()
-
-	-- Jika sedang mode Auto Unfav Core, jangan auto-fav Core agar tidak bentrok
-	local isCore = IsCoreItem(item)
-	if isCore and cfg.AutoUnfavAllCore then
-		return false
-	end
-
-	-- Jika sedang mode Auto Unfav Ikan, jangan auto-fav Ikan agar tidak bentrok
-	local isFish = IsFishItem(item)
-	if isFish and cfg.AutoUnfavAllFish then
-		return false
-	end
-
-	local descLower = GetItemCombinedDescriptor(item)
-	local nameLower = string.lower(tostring(item.Name or ""))
-	if descLower == "" and nameLower == "" then return false end
-
-	if cfg.AutoFavHuntTargets then
-		if cfg.FavHongyoku and (string.find(nameLower, "hongyoku", 1, true) or string.find(descLower, "hongyoku", 1, true)) then
-			return true
-		end
-		if cfg.FavCrocodile and (string.find(nameLower, "crocodile", 1, true) or string.find(descLower, "crocodile", 1, true)) then
-			return true
-		end
-		if cfg.FavObake and (string.find(nameLower, "obake", 1, true) or string.find(descLower, "obake", 1, true)) then
-			return true
-		end
-		if cfg.FavCrown and (string.find(nameLower, "crown", 1, true) or string.find(descLower, "crown", 1, true)) then
-			return true
-		end
-	end
-
-	if cfg.AutoFavCoreTargets and type(cfg.FavCores) == "table" then
-		for coreName, enabled in pairs(cfg.FavCores) do
-			if enabled then
-				local keyLower = string.lower(tostring(coreName))
-				if string.find(descLower, keyLower, 1, true) or string.find(nameLower, keyLower, 1, true) then
-					return true
-				end
-			end
-		end
-	end
-
-	return false
-end
-
-local function GetItemUniqueKey(item)
-	if not item then return "" end
-	for _, attr in ipairs({"UID", "Uid", "UUID", "Uuid", "Id", "ID", "Guid", "ItemId", "Serial", "Key"}) do
-		local v = item:GetAttribute(attr)
-		if v ~= nil and tostring(v) ~= "" then return tostring(v) end
-	end
-	for _, child in ipairs(item:GetChildren()) do
-		local ln = string.lower(child.Name)
-		if (child:IsA("StringValue") or child:IsA("IntValue") or child:IsA("NumberValue"))
-			and (ln == "uid" or ln == "uuid" or ln == "id" or ln == "itemid" or ln == "guid")
-			and tostring(child.Value) ~= "" then
-			return tostring(child.Value)
-		end
-	end
-	return item:GetFullName()
-end
-
-local function GetItemIdentifierPayloads(item)
-	local payloads = {}
-	local seen = {}
-	local function addPayload(val)
-		if val == nil then return end
-		local key = typeof(val) .. ":" .. tostring(val)
-		if seen[key] then return end
-		seen[key] = true
-		table.insert(payloads, val)
-	end
-	for _, attr in ipairs({"UID", "Uid", "UUID", "Uuid", "Id", "ID", "Guid", "ItemId", "Serial", "Key"}) do
-		addPayload(item:GetAttribute(attr))
-	end
-	for _, child in ipairs(item:GetChildren()) do
-		local ln = string.lower(child.Name)
-		if child:IsA("ValueBase") and (ln == "uid" or ln == "uuid" or ln == "id" or ln == "itemid" or ln == "guid") then
-			addPayload(child.Value)
-		end
-	end
-	if typeof(item) == "Instance" then
-		addPayload(item)
-		addPayload(item.Name)
-	end
-	return payloads
-end
-
-local function IsItemMarkedFavorited(item)
-	if not item then return false end
-	for _, attrName in ipairs({"Favorited", "Favorite", "IsFavorite", "IsFavorited", "Fav", "IsFav", "Locked", "IsLocked"}) do
-		local v = item:GetAttribute(attrName)
-		if v == true or tostring(v) == "true" or v == 1 then
-			return true
-		end
-	end
-	for _, desc in ipairs(item:GetDescendants()) do
-		local ln = string.lower(desc.Name)
-		if desc:IsA("BoolValue") and (string.find(ln, "fav", 1, true) or string.find(ln, "lock", 1, true)) and desc.Value == true then
-			return true
-		elseif desc:IsA("StringValue") and (string.find(ln, "fav", 1, true) or string.find(ln, "lock", 1, true)) and string.lower(desc.Value) == "true" then
-			return true
-		elseif desc:IsA("GuiObject") and desc.Visible then
-			if string.find(ln, "fav", 1, true) or string.find(ln, "star", 1, true) or string.find(ln, "heart", 1, true) or string.find(ln, "lock", 1, true) then
-				if desc:IsA("ImageLabel") or desc:IsA("ImageButton") then
-					local c = desc.ImageColor3
-					-- Warna kuning/emas/merah terang menandakan ikon favorit aktif
-					if (c.R > 0.75 and c.G > 0.55 and c.B < 0.45) or (c.R > 0.8 and c.G < 0.4 and c.B < 0.5) then
-						return true
-					end
-				end
-			end
-		end
-	end
-	return false
-end
-
-local function IsAlreadyFavorited(item, ignoreCache)
-	if not item then return false end
-	local key = GetItemUniqueKey(item)
-	if not ignoreCache and FavoritedCache[key] then
-		return true
-	end
-	if IsItemMarkedFavorited(item) then
-		FavoritedCache[key] = true
-		return true
-	end
-	return false
-end
-
-local function CollectAllInventoryItems(filterFn)
-	local results = {}
-	local seen = {}
-	local function addIfMatch(obj)
-		if not obj or seen[obj] then return end
-		if type(filterFn) == "function" and filterFn(obj) then
-			seen[obj] = true
-			table.insert(results, obj)
-		end
-	end
-
-	local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
-	if backpack then
-		for _, child in ipairs(backpack:GetChildren()) do
-			addIfMatch(child)
-		end
+	if not cfg or not cfg.LockPosWhileFishing then
+		FishingAnchorCFrame = nil
+		return
 	end
 
 	local char = LocalPlayer.Character
-	if char then
-		for _, child in ipairs(char:GetChildren()) do
-			if child:IsA("Tool") then
-				addIfMatch(child)
-			end
-		end
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not hrp or not hrp.Parent or not hum then
+		FishingAnchorCFrame = nil
+		return
 	end
 
-	for _, root in ipairs({LocalPlayer, ReplicatedStorage}) do
-		for _, folderName in ipairs({"Inventory", "BackpackData", "Items", "Data", "Cores", "Fish", "PlayerData"}) do
-			local invFolder = root:FindFirstChild(folderName, true)
-			if invFolder then
-				for _, desc in ipairs(invFolder:GetDescendants()) do
-					if (desc:IsA("Folder") or desc:IsA("Configuration") or desc:IsA("StringValue") or desc:IsA("ObjectValue") or desc:IsA("Tool") or desc:IsA("IntValue") or desc:IsA("NumberValue"))
-						and type(filterFn) == "function" and filterFn(desc) then
-						addIfMatch(desc)
-					end
-				end
+	local holdingRod = IsPlayerHoldingOrFishing()
+	local moveDir = hum.MoveDirection
+
+	if holdingRod then
+		if not FishingAnchorCFrame then
+			FishingAnchorCFrame = hrp.CFrame
+		end
+		if moveDir.Magnitude < 0.05 then
+			ZeroCharacterVelocity(char)
+			local drift = (hrp.Position - FishingAnchorCFrame.Position).Magnitude
+			if drift > 0.08 then
+				hrp.CFrame = FishingAnchorCFrame
 			end
+		else
+			FishingAnchorCFrame = hrp.CFrame
 		end
-	end
-
-	-- Scan slot item di PlayerGui (jika game menyimpan item dalam UI Inventory)
-	for _, gui in ipairs(PlayerGui:GetChildren()) do
-		if gui.Name ~= "MountRehatHubGui" and gui.Name ~= "MountRehatBlackScreen" then
-			for _, desc in ipairs(gui:GetDescendants()) do
-				if (desc:IsA("Frame") or desc:IsA("ImageButton") or desc:IsA("TextButton"))
-					and (desc:GetAttribute("UID") ~= nil or desc:GetAttribute("Id") ~= nil or desc:GetAttribute("UUID") ~= nil or desc:GetAttribute("ItemId") ~= nil) then
-					if type(filterFn) == "function" and filterFn(desc) then
-						addIfMatch(desc)
-					end
-				end
-			end
-		end
-	end
-
-	return results
-end
-
-local function DiscoverAllFavoriteRelatedRemotes(forceRefresh)
-	if FavoriteRemotesCache and not forceRefresh then return FavoriteRemotesCache end
-	local found = {}
-	local seen = {}
-	local searchRoots = {ReplicatedStorage}
-	for _, folderName in ipairs({"Remotes", "RemoteEvents", "RemoteFunctions", "Events", "Net", "Network", "Packages", "Shared"}) do
-		local sub = ReplicatedStorage:FindFirstChild(folderName, true)
-		if sub and not table.find(searchRoots, sub) then table.insert(searchRoots, sub) end
-	end
-	for _, root in ipairs(searchRoots) do
-		for _, obj in ipairs(root:GetDescendants()) do
-			if not seen[obj] and (obj:IsA("RemoteEvent") or obj:IsA("RemoteFunction")) then
-				local ln = string.lower(obj.Name)
-				local fullLower = string.lower(obj:GetFullName())
-				local isFav = string.find(ln, "fav", 1, true)
-					or string.find(ln, "lock", 1, true)
-					or string.find(fullLower, "favorite", 1, true)
-					or string.find(fullLower, "lock", 1, true)
-				if isFav then
-					seen[obj] = true
-					table.insert(found, obj)
-				end
-			end
-		end
-	end
-	FavoriteRemotesCache = found
-	return found
-end
-
-local function FireRemoteWithState(rem, idVal, targetState)
-	local ln = string.lower(rem.Name)
-	local isExplicitUnfav = string.find(ln, "unfav", 1, true) or string.find(ln, "unlock", 1, true)
-	local isExplicitFav = (string.find(ln, "fav", 1, true) or string.find(ln, "lock", 1, true)) and not isExplicitUnfav
-
-	if targetState == true and isExplicitUnfav then
-		return false
-	end
-	if targetState == false and isExplicitFav and not string.find(ln, "toggle", 1, true) and not string.find(ln, "set", 1, true) then
-		-- Tetap izinkan jika remote toggle/set, hanya skip jika murni AddFavorite
-		if string.find(ln, "add", 1, true) then
-			return false
-		end
-	end
-
-	local ok = pcall(function()
-		if rem:IsA("RemoteEvent") then
-			rem:FireServer(idVal, targetState)
-			rem:FireServer(idVal)
-			rem:FireServer({id = idVal, uid = idVal, favorite = targetState, state = targetState})
-		elseif rem:IsA("RemoteFunction") then
-			rem:InvokeServer(idVal, targetState)
-			rem:InvokeServer(idVal)
-			rem:InvokeServer({id = idVal, uid = idVal, favorite = targetState, state = targetState})
-		end
-	end)
-	return ok
-end
-
-local function TrySetFavoriteViaRemotes(item, targetState)
-	local remotes = DiscoverAllFavoriteRelatedRemotes(false)
-	if #remotes == 0 then remotes = DiscoverAllFavoriteRelatedRemotes(true) end
-	if #remotes == 0 then return false end
-
-	local payloads = GetItemIdentifierPayloads(item)
-	local invoked = false
-	for _, rem in ipairs(remotes) do
-		for _, idVal in ipairs(payloads) do
-			if FireRemoteWithState(rem, idVal, targetState) then
-				invoked = true
-			end
-		end
-	end
-
-	if invoked then
-		task.wait(0.18)
-		local currentFav = IsItemMarkedFavorited(item)
-		if currentFav == targetState then
-			return true
-		end
-	end
-	return invoked
-end
-
-local function IsButtonVisualFavorited(btn)
-	if not btn then return false end
-	local attrFav = btn:GetAttribute("Favorited") or btn:GetAttribute("Favorite") or btn:GetAttribute("Active")
-	if attrFav == true then return true end
-	if btn:IsA("ImageButton") or btn:IsA("ImageLabel") then
-		local c = btn.ImageColor3
-		if (c.R > 0.75 and c.G > 0.55 and c.B < 0.45) or (c.R > 0.8 and c.G < 0.4 and c.B < 0.5) then
-			return true
-		end
-	end
-	local txt = string.lower(tostring(btn.Text or ""))
-	if string.find(txt, "unfav", 1, true) or string.find(txt, "★", 1, true) or string.find(txt, "⭐", 1, true) or string.find(txt, "❤", 1, true) then
-		return true
-	end
-	return false
-end
-
-local function TrySetFavoriteViaInventoryGui(item, targetState)
-	local targetLower = string.lower(item.Name)
-	local itemId = tostring(item:GetAttribute("UID") or item:GetAttribute("Id") or item:GetAttribute("UUID") or item:GetAttribute("ItemId") or "")
-
-	for _, gui in ipairs(PlayerGui:GetChildren()) do
-		if gui.Name ~= "MountRehatHubGui" and gui.Name ~= "MountRehatBlackScreen" then
-			for _, desc in ipairs(gui:GetDescendants()) do
-				if desc:IsA("GuiObject") and desc.Visible then
-					local textMatch = ((desc:IsA("TextLabel") or desc:IsA("TextButton")) and string.find(string.lower(desc.Text or ""), targetLower, 1, true))
-						or (itemId ~= "" and tostring(desc:GetAttribute("UID") or desc:GetAttribute("Id") or desc:GetAttribute("UUID") or desc:GetAttribute("ItemId") or "") == itemId)
-						or (desc == item)
-					if textMatch then
-						local container = desc
-						for _ = 1, 4 do
-							if not container then break end
-							for _, btn in ipairs(container:GetDescendants()) do
-								if (btn:IsA("ImageButton") or btn:IsA("TextButton")) and btn.Visible then
-									local bln = string.lower(btn.Name .. " " .. (btn.Text or ""))
-									if string.find(bln, "fav", 1, true) or string.find(bln, "star", 1, true) or string.find(bln, "heart", 1, true) or string.find(bln, "lock", 1, true) then
-										local currentlyFav = IsButtonVisualFavorited(btn) or IsItemMarkedFavorited(item)
-										-- Hanya klik jika status saat ini BERBEDA dengan targetState!
-										if currentlyFav ~= targetState then
-											local clicked = false
-											pcall(function()
-												if firesignal and btn.MouseButton1Click then
-													firesignal(btn.MouseButton1Click)
-													clicked = true
-												elseif firesignal and btn.Activated then
-													firesignal(btn.Activated)
-													clicked = true
-												elseif btn.Activated then
-													btn.Activated:Fire()
-													clicked = true
-												end
-											end)
-											if clicked then
-												task.wait(0.18)
-												return true
-											end
-										else
-											return true
-										end
-									end
-								end
-							end
-							container = container.Parent
-						end
-					end
-				end
-			end
-		end
-	end
-	return false
-end
-
-local function StartFavoriteRemoteSpy()
-	if RemoteSpyActive then return end
-	RemoteSpyActive = true
-	pcall(function()
-		if not hookmetamethod then return end
-		local oldNamecall
-		oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
-			local method = getnamecallmethod()
-			if typeof(self) == "Instance" and (method == "FireServer" or method == "InvokeServer") then
-				local n = string.lower(self.Name)
-				local full = string.lower(self:GetFullName())
-				if string.find(n, "fav", 1, true) or string.find(n, "lock", 1, true) or string.find(n, "item", 1, true) or string.find(n, "inv", 1, true) or string.find(n, "core", 1, true) or string.find(full, "favorite", 1, true) then
-					warn("[FavSpy] " .. method .. " -> " .. self:GetFullName() .. " | Args: " .. HttpService:JSONEncode({...}))
-				end
-			end
-			return oldNamecall(self, ...)
-		end)
-	end)
-end
-
-local function RunAutoFavoriteOnce()
-	if FavOperationBusy then return 0 end
-	local cfg = getgenv().MountRehatConfig
-	if not cfg or (not cfg.AutoFavHuntTargets and not cfg.AutoFavCoreTargets) then return 0 end
-
-	FavOperationBusy = true
-	local processed = 0
-	pcall(function()
-		for _, item in ipairs(CollectAllInventoryItems(IsTargetFavoriteItem)) do
-			if item and item.Parent and not IsAlreadyFavorited(item, false) then
-				local key = GetItemUniqueKey(item)
-				local okRemote = TrySetFavoriteViaRemotes(item, true)
-				local okGui = (not IsItemMarkedFavorited(item)) and TrySetFavoriteViaInventoryGui(item, true) or false
-				if okRemote or okGui or IsItemMarkedFavorited(item) then
-					FavoritedCache[key] = true
-					UnfavoritedCooldown[key] = nil
-					processed += 1
-				end
-			end
-		end
-	end)
-	FavOperationBusy = false
-	return processed
-end
-
-local function RunAutoUnfavoriteByCategory(categoryType, forceIgnoreCooldown)
-	if FavOperationBusy then return 0 end
-	FavOperationBusy = true
-
-	local count = 0
-	pcall(function()
-		local items = {}
-		if categoryType == "core" then
-			items = CollectAllInventoryItems(IsCoreItem)
-		elseif categoryType == "fish" then
-			items = CollectAllInventoryItems(IsFishItem)
-		end
-
-		local now = tick()
-		for _, item in ipairs(items) do
-			if item and item.Parent then
-				local key = GetItemUniqueKey(item)
-				local lastUnfav = UnfavoritedCooldown[key] or 0
-				if forceIgnoreCooldown or (now - lastUnfav >= 4) then
-					FavoritedCache[key] = nil
-					local wasFav = IsItemMarkedFavorited(item)
-					local okRemote = TrySetFavoriteViaRemotes(item, false)
-					local okGui = false
-					if wasFav or IsItemMarkedFavorited(item) then
-						okGui = TrySetFavoriteViaInventoryGui(item, false)
-					end
-					if okRemote or okGui or not IsItemMarkedFavorited(item) then
-						UnfavoritedCooldown[key] = tick()
-						count += 1
-					end
-				end
-			end
-		end
-	end)
-
-	FavOperationBusy = false
-	return count
-end
-
-task.spawn(function()
-	while true do
-		task.wait(1.5)
-		local cfg = getgenv().MountRehatConfig
-		if cfg and not FavOperationBusy then
-			if cfg.AutoUnfavAllCore then
-				pcall(RunAutoUnfavoriteByCategory, "core", false)
-			end
-			if cfg.AutoUnfavAllFish then
-				pcall(RunAutoUnfavoriteByCategory, "fish", false)
-			end
-			if cfg.AutoFavHuntTargets or cfg.AutoFavCoreTargets then
-				pcall(RunAutoFavoriteOnce)
-			end
-		end
+	else
+		FishingAnchorCFrame = nil
 	end
 end)
 
 ------------------------------------------------------------------
--- ANTI-AFK & AUTO RECONNECT
+-- ANTI-AFK (TANPA INPUT GERAK W AGAR TIDAK MAJU SENDIRI)
 ------------------------------------------------------------------
 local function SendAntiAFKInputPulse()
 	if not getgenv().MountRehatConfig.AntiAFK then return end
@@ -809,14 +252,6 @@ local function SendAntiAFKInputPulse()
 		VirtualUser:CaptureController()
 		VirtualUser:ClickButton2(Vector2.zero, camCF)
 	end)
-
-	if VirtualInputManager then
-		pcall(function()
-			VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.W, false, game)
-			task.wait(0.03)
-			VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.W, false, game)
-		end)
-	end
 
 	if cam then
 		pcall(function()
@@ -874,7 +309,7 @@ task.spawn(function()
 end)
 
 ------------------------------------------------------------------
--- HELPER TELEPORT & AUTO TELEPORT TIAP 1 MENIT (FIXED)
+-- HELPER TELEPORT & AUTO TELEPORT TIAP 1 MENIT (STABIL JANGKA PANJANG)
 ------------------------------------------------------------------
 local function ReleaseSeatAndMount()
 	pcall(function()
@@ -890,13 +325,15 @@ local function ReleaseSeatAndMount()
 
 		if char then
 			for _, desc in ipairs(char:GetDescendants()) do
-				if desc:IsA("WeldConstraint") or desc:IsA("ManualWeld") then
+				if desc:IsA("WeldConstraint") or desc:IsA("ManualWeld") or desc:IsA("Weld") or desc:IsA("Motor6D") then
 					local part0 = desc.Part0
 					local part1 = desc.Part1
-					local isMountWeld = (part0 and not part0:IsDescendantOf(char)) or (part1 and not part1:IsDescendantOf(char))
-					if isMountWeld then
+					local isExternalWeld = (part0 and not part0:IsDescendantOf(char)) or (part1 and not part1:IsDescendantOf(char))
+					if isExternalWeld then
 						desc.Enabled = false
 					end
+				elseif desc:IsA("BodyVelocity") or desc:IsA("BodyPosition") or desc:IsA("BodyGyro") or desc:IsA("LinearVelocity") or desc:IsA("VectorForce") or desc:IsA("AlignPosition") then
+					desc:Destroy()
 				end
 			end
 		end
@@ -927,12 +364,7 @@ local function ApplyCharacterCFrameSafe(cf)
 			end
 		end
 
-		for _, part in ipairs(char:GetDescendants()) do
-			if part:IsA("BasePart") then
-				part.AssemblyLinearVelocity = Vector3.zero
-				part.AssemblyAngularVelocity = Vector3.zero
-			end
-		end
+		ZeroCharacterVelocity(char)
 
 		hrp.Anchored = false
 		if char.PrimaryPart then
@@ -941,39 +373,52 @@ local function ApplyCharacterCFrameSafe(cf)
 			hrp.CFrame = cf
 		end
 		hrp.CFrame = cf
+		ZeroCharacterVelocity(char)
 	end)
 
 	return true
 end
 
 local function ForceTeleportCFrame(targetCF, retries)
-	retries = retries or 6
+	retries = retries or 8
 	local dest = targetCF + Vector3.new(0, 3.0, 0)
+	IsTeleportingNow = true
+	FishingAnchorCFrame = nil
+	TeleportSettleUntil = tick() + 1.0
 
-	for _ = 1, retries do
+	local success = false
+	for attempt = 1, retries do
 		local char = LocalPlayer.Character
 		local hrp = char and char:FindFirstChild("HumanoidRootPart")
 		if hrp and hrp.Parent then
 			pcall(function()
-				LocalPlayer:RequestStreamAroundAsync(dest.Position, 10)
+				LocalPlayer:RequestStreamAroundAsync(dest.Position, 16)
 			end)
 			ApplyCharacterCFrameSafe(dest)
-			task.wait(0.06)
+			task.wait(attempt <= 2 and 0.08 or 0.05)
 
 			if hrp.Parent and (hrp.Position - dest.Position).Magnitude < 12 then
 				pcall(function()
 					hrp.Anchored = false
-					hrp.AssemblyLinearVelocity = Vector3.zero
-					hrp.AssemblyAngularVelocity = Vector3.zero
+					ZeroCharacterVelocity(char)
 				end)
-				return true
+				task.wait(0.05)
+				if hrp.Parent and (hrp.Position - dest.Position).Magnitude < 12 then
+					TeleportSettleUntil = tick() + 0.65
+					if getgenv().MountRehatConfig and getgenv().MountRehatConfig.LockPosWhileFishing and IsPlayerHoldingOrFishing() then
+						FishingAnchorCFrame = hrp.CFrame
+					end
+					success = true
+					break
+				end
 			end
 		else
-			task.wait(0.12)
+			task.wait(0.15)
 		end
 	end
 
-	return false
+	IsTeleportingNow = false
+	return success
 end
 
 local function GetSpotCFrameByName(spotName)
@@ -988,7 +433,7 @@ end
 local function TeleportToSpotByName(spotName)
 	local cf = GetSpotCFrameByName(spotName)
 	if typeof(cf) == "CFrame" then
-		return ForceTeleportCFrame(cf, 6)
+		return ForceTeleportCFrame(cf, 8)
 	end
 	return false
 end
@@ -1519,7 +964,7 @@ local function CreateTab(name)
 	page.Size = UDim2.new(1, 0, 1, 0)
 	page.BackgroundTransparency = 1
 	page.Visible = false
-	page.CanvasSize = UDim2.new(0, 0, 5.6, 0)
+	page.CanvasSize = UDim2.new(0, 0, 2.2, 0)
 	page.ScrollBarThickness = 3
 	page.ZIndex = 12
 
@@ -1716,183 +1161,24 @@ for _, spot in ipairs(PulauTerpencilSpots) do
 	tbc.Parent = tpBtn
 
 	tpBtn.MouseButton1Click:Connect(function()
-		local ok = ForceTeleportCFrame(spot[2], 6)
+		local ok = ForceTeleportCFrame(spot[2], 8)
 		tpBtn.Text = ok and (" ✅ Sampai: " .. spot[1]) or (" ❌ Gagal TP: " .. spot[1])
 		task.wait(1)
 		tpBtn.Text = " 🚀 TP: " .. spot[1]
 	end)
 end
 
-AddToggle(PlayerTab, "Auto Fav Hunt (Hongyoku/Croc/Obake/Crown)", getgenv().MountRehatConfig.AutoFavHuntTargets, function(v)
-	getgenv().MountRehatConfig.AutoFavHuntTargets = v
+AddToggle(PlayerTab, "Anti Maju Sendiri Pas Mancing", getgenv().MountRehatConfig.LockPosWhileFishing, function(v)
+	getgenv().MountRehatConfig.LockPosWhileFishing = v
 	if v then
-		getgenv().MountRehatConfig.AutoUnfavAllFish = false
-		NotifyConfigSync()
-		task.spawn(RunAutoFavoriteOnce)
+		local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+		if hrp then
+			FishingAnchorCFrame = hrp.CFrame
+		end
+	else
+		FishingAnchorCFrame = nil
 	end
-end, function() return getgenv().MountRehatConfig.AutoFavHuntTargets end)
-
-AddToggle(PlayerTab, "Fav Hongyoku", getgenv().MountRehatConfig.FavHongyoku, function(v)
-	getgenv().MountRehatConfig.FavHongyoku = v
-end, function() return getgenv().MountRehatConfig.FavHongyoku end)
-
-AddToggle(PlayerTab, "Fav Crocodile", getgenv().MountRehatConfig.FavCrocodile, function(v)
-	getgenv().MountRehatConfig.FavCrocodile = v
-end, function() return getgenv().MountRehatConfig.FavCrocodile end)
-
-AddToggle(PlayerTab, "Fav Obake", getgenv().MountRehatConfig.FavObake, function(v)
-	getgenv().MountRehatConfig.FavObake = v
-end, function() return getgenv().MountRehatConfig.FavObake end)
-
-AddToggle(PlayerTab, "Fav Crown", getgenv().MountRehatConfig.FavCrown, function(v)
-	getgenv().MountRehatConfig.FavCrown = v
-end, function() return getgenv().MountRehatConfig.FavCrown end)
-
-AddToggle(PlayerTab, "Auto Fav Core (17 Jenis Core)", getgenv().MountRehatConfig.AutoFavCoreTargets, function(v)
-	getgenv().MountRehatConfig.AutoFavCoreTargets = v
-	if v then
-		getgenv().MountRehatConfig.AutoUnfavAllCore = false
-		NotifyConfigSync()
-		task.spawn(RunAutoFavoriteOnce)
-	end
-end, function() return getgenv().MountRehatConfig.AutoFavCoreTargets end)
-
-AddToggle(PlayerTab, "Auto Unfav All Core (Terpisah)", getgenv().MountRehatConfig.AutoUnfavAllCore, function(v)
-	getgenv().MountRehatConfig.AutoUnfavAllCore = v
-	if v then
-		getgenv().MountRehatConfig.AutoFavCoreTargets = false
-		NotifyConfigSync()
-		task.spawn(function()
-			RunAutoUnfavoriteByCategory("core", true)
-		end)
-	end
-end, function() return getgenv().MountRehatConfig.AutoUnfavAllCore end)
-
-AddToggle(PlayerTab, "Auto Unfav All Ikan (Terpisah)", getgenv().MountRehatConfig.AutoUnfavAllFish, function(v)
-	getgenv().MountRehatConfig.AutoUnfavAllFish = v
-	if v then
-		getgenv().MountRehatConfig.AutoFavHuntTargets = false
-		NotifyConfigSync()
-		task.spawn(function()
-			RunAutoUnfavoriteByCategory("fish", true)
-		end)
-	end
-end, function() return getgenv().MountRehatConfig.AutoUnfavAllFish end)
-
-local UnfavCoreNowBtn = Instance.new("TextButton")
-UnfavCoreNowBtn.Parent = PlayerTab
-UnfavCoreNowBtn.Size = UDim2.new(1, -5, 0, 32)
-UnfavCoreNowBtn.BackgroundColor3 = Color3.fromRGB(58, 28, 42)
-UnfavCoreNowBtn.Text = "🗑️ Unfav All Core Sekarang"
-UnfavCoreNowBtn.TextColor3 = Color3.fromRGB(255, 140, 165)
-UnfavCoreNowBtn.Font = Enum.Font.GothamBold
-UnfavCoreNowBtn.TextSize = 11
-UnfavCoreNowBtn.ZIndex = 13
-local ucnCorner = Instance.new("UICorner")
-ucnCorner.CornerRadius = UDim.new(0, 6)
-ucnCorner.Parent = UnfavCoreNowBtn
-UnfavCoreNowBtn.MouseButton1Click:Connect(function()
-	local total = RunAutoUnfavoriteByCategory("core", true)
-	UnfavCoreNowBtn.Text = "✅ Unfav Core: " .. tostring(total) .. " item"
-	task.wait(1.1)
-	UnfavCoreNowBtn.Text = "🗑️ Unfav All Core Sekarang"
-end)
-
-local UnfavFishNowBtn = Instance.new("TextButton")
-UnfavFishNowBtn.Parent = PlayerTab
-UnfavFishNowBtn.Size = UDim2.new(1, -5, 0, 32)
-UnfavFishNowBtn.BackgroundColor3 = Color3.fromRGB(58, 28, 42)
-UnfavFishNowBtn.Text = "🗑️ Unfav All Ikan Sekarang"
-UnfavFishNowBtn.TextColor3 = Color3.fromRGB(255, 140, 165)
-UnfavFishNowBtn.Font = Enum.Font.GothamBold
-UnfavFishNowBtn.TextSize = 11
-UnfavFishNowBtn.ZIndex = 13
-local ufnCorner = Instance.new("UICorner")
-ufnCorner.CornerRadius = UDim.new(0, 6)
-ufnCorner.Parent = UnfavFishNowBtn
-UnfavFishNowBtn.MouseButton1Click:Connect(function()
-	local total = RunAutoUnfavoriteByCategory("fish", true)
-	UnfavFishNowBtn.Text = "✅ Unfav Ikan: " .. tostring(total) .. " item"
-	task.wait(1.1)
-	UnfavFishNowBtn.Text = "🗑️ Unfav All Ikan Sekarang"
-end)
-
-local allCoresState = true
-local ToggleAllCoresBtn = Instance.new("TextButton")
-ToggleAllCoresBtn.Parent = PlayerTab
-ToggleAllCoresBtn.Size = UDim2.new(1, -5, 0, 32)
-ToggleAllCoresBtn.BackgroundColor3 = Color3.fromRGB(22, 29, 48)
-ToggleAllCoresBtn.Text = " ⚡ Toggle Semua Core (ON / OFF)"
-ToggleAllCoresBtn.TextColor3 = Color3.fromRGB(80, 150, 255)
-ToggleAllCoresBtn.Font = Enum.Font.GothamBold
-ToggleAllCoresBtn.TextSize = 11
-ToggleAllCoresBtn.TextXAlignment = Enum.TextXAlignment.Left
-ToggleAllCoresBtn.ZIndex = 13
-local tacCorner = Instance.new("UICorner")
-tacCorner.CornerRadius = UDim.new(0, 6)
-tacCorner.Parent = ToggleAllCoresBtn
-
-ToggleAllCoresBtn.MouseButton1Click:Connect(function()
-	EnsureFavCoresTable()
-	allCoresState = not allCoresState
-	for _, coreName in ipairs(CoreFavList) do
-		getgenv().MountRehatConfig.FavCores[coreName] = allCoresState
-	end
-	NotifyConfigSync()
-	SaveAllFeaturesNow()
-	ToggleAllCoresBtn.Text = allCoresState and " ⚡ Semua Core: ON (Klik untuk OFF)" or " ⚡ Semua Core: OFF (Klik untuk ON)"
-	task.wait(1)
-	ToggleAllCoresBtn.Text = " ⚡ Toggle Semua Core (ON / OFF)"
-end)
-
-for _, coreName in ipairs(CoreFavList) do
-	EnsureFavCoresTable()
-	AddToggle(PlayerTab, "Core: " .. coreName, getgenv().MountRehatConfig.FavCores[coreName] == true, function(v)
-		EnsureFavCoresTable()
-		getgenv().MountRehatConfig.FavCores[coreName] = v
-	end, function()
-		EnsureFavCoresTable()
-		return getgenv().MountRehatConfig.FavCores[coreName] == true
-	end)
-end
-
-local ScanFavNowBtn = Instance.new("TextButton")
-ScanFavNowBtn.Parent = PlayerTab
-ScanFavNowBtn.Size = UDim2.new(1, -5, 0, 34)
-ScanFavNowBtn.BackgroundColor3 = Color3.fromRGB(35, 48, 78)
-ScanFavNowBtn.Text = "⭐ Scan & Favoritkan Target Sekarang"
-ScanFavNowBtn.TextColor3 = Color3.fromRGB(80, 255, 200)
-ScanFavNowBtn.Font = Enum.Font.GothamBold
-ScanFavNowBtn.TextSize = 11
-ScanFavNowBtn.ZIndex = 13
-local sfc = Instance.new("UICorner")
-sfc.CornerRadius = UDim.new(0, 6)
-sfc.Parent = ScanFavNowBtn
-ScanFavNowBtn.MouseButton1Click:Connect(function()
-	local total = RunAutoFavoriteOnce()
-	ScanFavNowBtn.Text = "✅ Diproses: " .. tostring(total) .. " item target"
-	task.wait(1.1)
-	ScanFavNowBtn.Text = "⭐ Scan & Favoritkan Target Sekarang"
-end)
-
-local SpyFavBtn = Instance.new("TextButton")
-SpyFavBtn.Parent = PlayerTab
-SpyFavBtn.Size = UDim2.new(1, -5, 0, 34)
-SpyFavBtn.BackgroundColor3 = Color3.fromRGB(22, 29, 48)
-SpyFavBtn.Text = "🕵️ Log Remote Favorit (Spy)"
-SpyFavBtn.TextColor3 = Color3.fromRGB(210, 225, 240)
-SpyFavBtn.Font = Enum.Font.GothamBold
-SpyFavBtn.TextSize = 11
-SpyFavBtn.ZIndex = 13
-local spyC = Instance.new("UICorner")
-spyC.CornerRadius = UDim.new(0, 6)
-spyC.Parent = SpyFavBtn
-SpyFavBtn.MouseButton1Click:Connect(function()
-	StartFavoriteRemoteSpy()
-	SpyFavBtn.Text = "✅ Spy Aktif (Cek Console)"
-	task.wait(1.2)
-	SpyFavBtn.Text = "🕵️ Log Remote Favorit (Spy)"
-end)
+end, function() return getgenv().MountRehatConfig.LockPosWhileFishing end)
 
 AddToggle(PlayerTab, "Tampilkan Koordinat HUD", getgenv().MountRehatConfig.ShowCoordHud, function(v)
 	getgenv().MountRehatConfig.ShowCoordHud = v
@@ -1953,6 +1239,8 @@ AddInput(PlayerTab, "WalkSpeed (Cth: 32)", getgenv().MountRehatConfig.WalkSpeed,
 end, function() return getgenv().MountRehatConfig.WalkSpeed end)
 
 LocalPlayer.CharacterAdded:Connect(function(char)
+	FishingAnchorCFrame = nil
+	TeleportSettleUntil = 0
 	task.wait(0.25)
 	local ws = tonumber(getgenv().MountRehatConfig.WalkSpeed)
 	if ws and ws > 16 then
@@ -2130,18 +1418,6 @@ end)
 
 if tonumber(getgenv().MountRehatConfig.WalkSpeed) and tonumber(getgenv().MountRehatConfig.WalkSpeed) > 16 then
 	ApplyWalkSpeed(getgenv().MountRehatConfig.WalkSpeed)
-end
-
-if getgenv().MountRehatConfig.AutoUnfavAllCore then
-	task.spawn(function() RunAutoUnfavoriteByCategory("core", true) end)
-end
-
-if getgenv().MountRehatConfig.AutoUnfavAllFish then
-	task.spawn(function() RunAutoUnfavoriteByCategory("fish", true) end)
-end
-
-if getgenv().MountRehatConfig.AutoFavHuntTargets or getgenv().MountRehatConfig.AutoFavCoreTargets then
-	task.spawn(RunAutoFavoriteOnce)
 end
 
 SaveAllFeaturesNow()
