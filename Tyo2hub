@@ -29,6 +29,7 @@ local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
 ------------------------------------------------------------------
 local DefaultConfig = {
 	AutoSaveAll = true,
+	AutoExecute = true,
 	AntiAFK = true,
 	LockPosWhileFishing = true,
 	ShowCoordHud = false,
@@ -59,6 +60,7 @@ getgenv().MountRehatConfig = CloneTable(DefaultConfig)
 -- AUTO SAVE & LOAD ALL FITUR
 ------------------------------------------------------------------
 local CONFIG_FILE_PATH = "MountRehatHub_AutoSave_" .. tostring(LocalPlayer.UserId or "Default") .. ".json"
+local AUTOEXEC_FILE_PATH = "autoexec/MountRehatHub_AutoExec.lua"
 local ConfigSyncCallbacks = {}
 
 local function RegisterConfigSync(cb)
@@ -146,6 +148,69 @@ local function LoadAllFeaturesNow()
 end
 
 LoadAllFeaturesNow()
+
+------------------------------------------------------------------
+-- AUTO EXECUTE HELPER (AUTOEXEC FOLDER + QUEUE ON TELEPORT)
+------------------------------------------------------------------
+local function GetScriptSourcePayload()
+	if type(getgenv().MountRehatScriptSource) == "string" and #getgenv().MountRehatScriptSource > 0 then
+		return getgenv().MountRehatScriptSource
+	end
+	return [[
+if not game:IsLoaded() then game.Loaded:Wait() end
+local ok, err = pcall(function()
+	if isfile and readfile and isfile("MountRehatHub_Source.lua") then
+		loadstring(readfile("MountRehatHub_Source.lua"))()
+	end
+end)
+if not ok then warn("[Mount Rehat AutoExec] ", err) end
+]]
+end
+
+local function QueueTeleportBootstrap()
+	pcall(function()
+		local code = GetScriptSourcePayload()
+		if queue_on_teleport then
+			queue_on_teleport(code)
+		elseif syn and syn.queue_on_teleport then
+			syn.queue_on_teleport(code)
+		elseif fluxus and fluxus.queue_on_teleport then
+			fluxus.queue_on_teleport(code)
+		end
+	end)
+end
+
+local function SyncAutoExecute(enable)
+	local ok = false
+	pcall(function()
+		if enable then
+			if writefile then
+				if type(getgenv().MountRehatScriptSource) == "string" and #getgenv().MountRehatScriptSource > 0 then
+					writefile("MountRehatHub_Source.lua", getgenv().MountRehatScriptSource)
+					writefile(AUTOEXEC_FILE_PATH, getgenv().MountRehatScriptSource)
+				else
+					writefile(AUTOEXEC_FILE_PATH, GetScriptSourcePayload())
+				end
+				ok = true
+			end
+			QueueTeleportBootstrap()
+			ok = true
+		else
+			if delfile and isfile and isfile(AUTOEXEC_FILE_PATH) then
+				delfile(AUTOEXEC_FILE_PATH)
+			end
+			ok = true
+		end
+	end)
+	return ok
+end
+
+LocalPlayer.OnTeleport:Connect(function()
+	if getgenv().MountRehatConfig and getgenv().MountRehatConfig.AutoExecute then
+		SaveAllFeaturesNow(true)
+		QueueTeleportBootstrap()
+	end
+end)
 
 local PulauTerpencilSpots = {
 	{"Spot Kolam Patung (-6804.2, -8901.9)", CFrame.new(-6804.2, 1256.8, -8901.9)},
@@ -311,6 +376,9 @@ task.spawn(function()
 				if getgenv().MountRehatConfig and getgenv().MountRehatConfig.AntiAFK then
 					ReconnectInProgress = true
 					SaveAllFeaturesNow(true)
+					if getgenv().MountRehatConfig.AutoExecute then
+						QueueTeleportBootstrap()
+					end
 					task.wait(2.5)
 					pcall(function()
 						TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, LocalPlayer)
@@ -1337,6 +1405,11 @@ AddToggle(PerfTab, "Auto Save All Fitur", getgenv().MountRehatConfig.AutoSaveAll
 	end
 end, function() return getgenv().MountRehatConfig.AutoSaveAll end)
 
+AddToggle(PerfTab, "Auto Execute Script", getgenv().MountRehatConfig.AutoExecute, function(v)
+	getgenv().MountRehatConfig.AutoExecute = v
+	SyncAutoExecute(v)
+end, function() return getgenv().MountRehatConfig.AutoExecute end)
+
 local SaveNowBtn = Instance.new("TextButton")
 SaveNowBtn.Parent = PerfTab
 SaveNowBtn.Size = UDim2.new(1, -5, 0, 34)
@@ -1351,6 +1424,9 @@ snvc.CornerRadius = UDim.new(0, 6)
 snvc.Parent = SaveNowBtn
 SaveNowBtn.MouseButton1Click:Connect(function()
 	local ok = SaveAllFeaturesNow(true)
+	if getgenv().MountRehatConfig.AutoExecute then
+		SyncAutoExecute(true)
+	end
 	SaveNowBtn.Text = ok and "✅ Semua Fitur Tersimpan!" or "⚠️ Tersimpan di Memori!"
 	task.wait(1.1)
 	SaveNowBtn.Text = "💾 Simpan Semua Fitur Sekarang"
@@ -1372,6 +1448,7 @@ ResetDefaultBtn.MouseButton1Click:Connect(function()
 	getgenv().MountRehatConfig = CloneTable(DefaultConfig)
 	NotifyConfigSync()
 	SaveAllFeaturesNow(true)
+	SyncAutoExecute(getgenv().MountRehatConfig.AutoExecute)
 	ResetDefaultBtn.Text = "✅ Reset Default Selesai!"
 	task.wait(1.1)
 	ResetDefaultBtn.Text = "♻️ Reset Pengaturan ke Default"
@@ -1492,6 +1569,10 @@ end)
 -- SINKRONISASI UI, AUTO SAVE LOOP & JALANKAN FITUR TERSIMPAN
 ------------------------------------------------------------------
 NotifyConfigSync()
+
+if getgenv().MountRehatConfig.AutoExecute then
+	SyncAutoExecute(true)
+end
 
 if getgenv().MountRehatConfig.ExtremePotatoMode then
 	ActivateExtremePotatoMode(false)
