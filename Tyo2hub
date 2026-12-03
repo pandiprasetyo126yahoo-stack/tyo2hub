@@ -15,10 +15,8 @@ local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
 local VirtualUser = game:GetService("VirtualUser")
 local VirtualInputManager = pcall(function() return game:GetService("VirtualInputManager") end) and game:GetService("VirtualInputManager") or nil
-local CoreGui = game:GetService("CoreGui")
 local UIS = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
-local TeleportService = game:GetService("TeleportService")
 local Stats = game:GetService("Stats")
 local Lighting = game:GetService("Lighting")
 local Workspace = game:GetService("Workspace")
@@ -28,9 +26,13 @@ local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
 ------------------------------------------------------------------
 -- KONFIGURASI DEFAULT MOUNT REHAT
 ------------------------------------------------------------------
+local AUTO_CLICK_9_9_MIN_SEC = 9.9 * 60 -- 594 detik (9,9 menit)
+
 local DefaultConfig = {
 	AutoSaveAll = true,
 	AntiAFK = true,
+	AutoTapFishing = false,
+	AutoTapIntervalSec = AUTO_CLICK_9_9_MIN_SEC,
 	LockPosWhileFishing = true,
 	ShowCoordHud = false,
 	ExtremePotatoMode = false,
@@ -121,6 +123,10 @@ local function ApplyLoadedConfigData(data)
 				cfg[key] = data[key]
 			end
 		end
+	end
+	-- Pastikan interval auto click tetap 9,9 menit (594 detik) bila tersimpan nilai lama yang lebih cepat
+	if type(cfg.AutoTapIntervalSec) == "number" and cfg.AutoTapIntervalSec < AUTO_CLICK_9_9_MIN_SEC then
+		cfg.AutoTapIntervalSec = AUTO_CLICK_9_9_MIN_SEC
 	end
 	return true
 end
@@ -239,8 +245,22 @@ RunService.Heartbeat:Connect(function()
 end)
 
 ------------------------------------------------------------------
--- HELPER KLIK TOMBOL UI & TOMBOL PANCING (TAP)
+-- HELPER KLIK TOMBOL UI & AUTO CLICK PANCING ("TAP") TIAP 9,9 MENIT
 ------------------------------------------------------------------
+local function IsGuiActuallyVisible(obj)
+	local cur = obj
+	while cur and cur ~= PlayerGui do
+		if cur:IsA("GuiObject") and not cur.Visible then
+			return false
+		end
+		if cur:IsA("LayerCollector") and not cur.Enabled then
+			return false
+		end
+		cur = cur.Parent
+	end
+	return true
+end
+
 local function FireSignalList(signal)
 	if not signal or not firesignal then return false end
 	local okAny = false
@@ -264,7 +284,9 @@ local function FireSignalList(signal)
 end
 
 local function TriggerGuiButton(btn)
-	if not btn then return false end
+	if not btn or not btn.Parent or not IsGuiActuallyVisible(btn) then
+		return false
+	end
 	local fired = false
 
 	pcall(function()
@@ -281,10 +303,10 @@ local function TriggerGuiButton(btn)
 		local size = btn.AbsoluteSize
 		local centerX = pos.X + (size.X * 0.5)
 		local centerY = pos.Y + (size.Y * 0.5)
-		if centerX > 0 and centerY > 0 then
+		if centerX > 0 and centerY > 0 and size.X > 1 and size.Y > 1 then
 			if VirtualInputManager then
 				VirtualInputManager:SendMouseButtonEvent(centerX, centerY, 0, true, game, 1)
-				task.wait(0.015)
+				task.wait(0.01)
 				VirtualInputManager:SendMouseButtonEvent(centerX, centerY, 0, false, game, 1)
 				fired = true
 			end
@@ -296,25 +318,46 @@ local function TriggerGuiButton(btn)
 	return fired
 end
 
-local function FindButtonByKeywords(keywords, excludeHub)
-	excludeHub = (excludeHub == nil) and true or excludeHub
+local function ExtractButtonText(obj)
+	local parts = {}
+	if obj:IsA("TextButton") and obj.Text and obj.Text ~= "" then
+		table.insert(parts, string.lower(obj.Text))
+	end
+	for _, desc in ipairs(obj:GetDescendants()) do
+		if desc:IsA("TextLabel") and desc.Visible and desc.Text and desc.Text ~= "" then
+			table.insert(parts, string.lower(desc.Text))
+		end
+	end
+	return table.concat(parts, " "), string.lower(obj.Name or "")
+end
+
+local function FindTapFishingButton()
 	local hubGui = PlayerGui:FindFirstChild("MountRehatHubGui")
 
 	for _, obj in ipairs(PlayerGui:GetDescendants()) do
-		if (obj:IsA("TextButton") or obj:IsA("ImageButton")) and obj.Visible and obj.Active then
-			if excludeHub and hubGui and obj:IsDescendantOf(hubGui) then
+		if (obj:IsA("TextButton") or obj:IsA("ImageButton")) and obj.Active and IsGuiActuallyVisible(obj) then
+			if hubGui and obj:IsDescendantOf(hubGui) then
 				continue
 			end
-
-			local combined = string.lower(obj.Name .. " " .. (obj:IsA("TextButton") and (obj.Text or "") or ""))
-			for _, desc in ipairs(obj:GetDescendants()) do
-				if desc:IsA("TextLabel") then
-					combined = combined .. " " .. string.lower(desc.Text or "")
-				end
+			local textBlob, nameBlob = ExtractButtonText(obj)
+			if string.find(textBlob, "%f[%a]tap%f[^%a]", 1)
+				or string.find(textBlob, "tap", 1, true)
+				or string.find(nameBlob, "tap", 1, true) then
+				return obj
 			end
+		end
+	end
 
-			for _, kw in ipairs(keywords) do
-				if string.find(combined, string.lower(kw), 1, true) then
+	local fallbackKeywords = {"fish", "pancing", "cast", "reel", "tarik"}
+	for _, obj in ipairs(PlayerGui:GetDescendants()) do
+		if (obj:IsA("TextButton") or obj:IsA("ImageButton")) and obj.Active and IsGuiActuallyVisible(obj) then
+			if hubGui and obj:IsDescendantOf(hubGui) then
+				continue
+			end
+			local textBlob, nameBlob = ExtractButtonText(obj)
+			local combined = textBlob .. " " .. nameBlob
+			for _, kw in ipairs(fallbackKeywords) do
+				if string.find(combined, kw, 1, true) then
 					return obj
 				end
 			end
@@ -324,20 +367,75 @@ local function FindButtonByKeywords(keywords, excludeHub)
 	return nil
 end
 
-local function FindFishingButton()
-	local exactOrTap = FindButtonByKeywords({"tap"}, true)
-	if exactOrTap then
-		return exactOrTap
+local LastAutoTapTime = 0
+local AutoTapBusy = false
+
+local function GetAutoTapIntervalSec()
+	local cfg = getgenv().MountRehatConfig
+	local val = cfg and tonumber(cfg.AutoTapIntervalSec)
+	if not val or val <= 0 then
+		return AUTO_CLICK_9_9_MIN_SEC
 	end
-	return FindButtonByKeywords({"fish", "pancing", "cast", "reel", "tarik"}, true)
+	return math.clamp(val, 1, 3600)
 end
 
+local function TryAutoTapFishingOnce(forceNow)
+	local cfg = getgenv().MountRehatConfig
+	if not cfg or not cfg.AutoTapFishing then return false end
+	if IsTeleportingNow or tick() < TeleportSettleUntil then return false end
+	if AutoTapBusy then return false end
+
+	local interval = GetAutoTapIntervalSec()
+	local now = tick()
+	if not forceNow and LastAutoTapTime > 0 and (now - LastAutoTapTime) < interval then
+		return false
+	end
+
+	AutoTapBusy = true
+	LastAutoTapTime = now
+	local ok = pcall(function()
+		local tapBtn = FindTapFishingButton()
+		if tapBtn then
+			TriggerGuiButton(tapBtn)
+		else
+			VirtualUser:CaptureController()
+			local camCF = Workspace.CurrentCamera and Workspace.CurrentCamera.CFrame or CFrame.new()
+			VirtualUser:ClickButton1(Vector2.new(0, 0), camCF)
+		end
+	end)
+	AutoTapBusy = false
+	return ok
+end
+
+if getgenv().MountRehatAutoTapLoopRunning then
+	getgenv().MountRehatAutoTapToken = (getgenv().MountRehatAutoTapToken or 0) + 1
+end
+getgenv().MountRehatAutoTapLoopRunning = true
+local myAutoTapToken = (getgenv().MountRehatAutoTapToken or 0) + 1
+getgenv().MountRehatAutoTapToken = myAutoTapToken
+
+task.spawn(function()
+	while getgenv().MountRehatAutoTapToken == myAutoTapToken do
+		local cfg = getgenv().MountRehatConfig
+		if cfg and cfg.AutoTapFishing then
+			local interval = GetAutoTapIntervalSec()
+			local elapsed = (LastAutoTapTime == 0) and interval or (tick() - LastAutoTapTime)
+			if elapsed >= interval then
+				TryAutoTapFishingOnce(true)
+			end
+			task.wait(1)
+		else
+			task.wait(1)
+		end
+	end
+end)
+
 ------------------------------------------------------------------
--- ANTI-AFK: PENCET TOMBOL PANCING TIAP 15 MENIT (TANPA JALAN SENDIRI)
+-- ANTI-AFK: TANPA REJOIN LOOP & PENCET TOMBOL PANCING BERKALA
 ------------------------------------------------------------------
-local ANTI_AFK_INTERVAL_SEC = 15 * 60 -- 900 detik (15 menit)
+local ANTI_AFK_INTERVAL_SEC = AUTO_CLICK_9_9_MIN_SEC -- 594 detik (9,9 menit)
 local LastAntiAFKPulse = 0
-local ReconnectInProgress = false
+local AntiAFKPulseRunning = false
 
 local function DisableIdledConnections()
 	pcall(function()
@@ -356,41 +454,58 @@ end
 local function SendAntiAFKInputPulse(force)
 	local cfg = getgenv().MountRehatConfig
 	if not cfg or not cfg.AntiAFK then return end
-	if IsTeleportingNow then return end
+	if IsTeleportingNow or AntiAFKPulseRunning then return end
 
 	local now = tick()
-	if not force and (now - LastAntiAFKPulse) < 12 then
+	if not force and (now - LastAntiAFKPulse) < 20 then
 		return
 	end
+
+	AntiAFKPulseRunning = true
 	LastAntiAFKPulse = now
 
 	pcall(function()
 		VirtualUser:CaptureController()
+		local camCF = Workspace.CurrentCamera and Workspace.CurrentCamera.CFrame or CFrame.new()
+		VirtualUser:ClickButton2(Vector2.new(0, 0), camCF)
 	end)
 
-	local fishBtn = FindFishingButton()
-	if fishBtn then
-		TriggerGuiButton(fishBtn)
-	end
-end
-
-local function SetupAntiAFKSystem()
-	if getgenv().MountRehatAntiAFKReady then return end
-	getgenv().MountRehatAntiAFKReady = true
-
-	DisableIdledConnections()
-
-	LocalPlayer.Idled:Connect(function()
-		DisableIdledConnections()
-		if getgenv().MountRehatConfig and getgenv().MountRehatConfig.AntiAFK then
-			SendAntiAFKInputPulse(true)
+	pcall(function()
+		local fishBtn = FindTapFishingButton()
+		if fishBtn then
+			TriggerGuiButton(fishBtn)
 		end
 	end)
 
-	task.spawn(function()
-		while true do
-			task.wait(ANTI_AFK_INTERVAL_SEC)
+	AntiAFKPulseRunning = false
+end
+
+local function SetupAntiAFKSystem()
+	DisableIdledConnections()
+
+	if not getgenv().MountRehatIdledHooked then
+		getgenv().MountRehatIdledHooked = true
+		LocalPlayer.Idled:Connect(function()
+			DisableIdledConnections()
 			if getgenv().MountRehatConfig and getgenv().MountRehatConfig.AntiAFK then
+				SendAntiAFKInputPulse(true)
+			end
+		end)
+	end
+
+	getgenv().MountRehatAntiAFKToken = (getgenv().MountRehatAntiAFKToken or 0) + 1
+	local myToken = getgenv().MountRehatAntiAFKToken
+
+	task.spawn(function()
+		while getgenv().MountRehatAntiAFKToken == myToken do
+			local elapsed = 0
+			while getgenv().MountRehatAntiAFKToken == myToken and elapsed < ANTI_AFK_INTERVAL_SEC do
+				task.wait(5)
+				elapsed += 5
+			end
+			if getgenv().MountRehatAntiAFKToken == myToken
+				and getgenv().MountRehatConfig
+				and getgenv().MountRehatConfig.AntiAFK then
 				DisableIdledConnections()
 				SendAntiAFKInputPulse(true)
 			end
@@ -399,30 +514,6 @@ local function SetupAntiAFKSystem()
 end
 
 SetupAntiAFKSystem()
-
-task.spawn(function()
-	pcall(function()
-		CoreGui.ChildAdded:Connect(function(child)
-			if ReconnectInProgress then return end
-			if child.Name == "ErrorPrompt" or child.Name == "DisconnectPrompt" then
-				if getgenv().MountRehatConfig and getgenv().MountRehatConfig.AntiAFK then
-					ReconnectInProgress = true
-					SaveAllFeaturesNow(true)
-					task.wait(2.5)
-					pcall(function()
-						TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, LocalPlayer)
-					end)
-					task.wait(8)
-					pcall(function()
-						TeleportService:Teleport(game.PlaceId, LocalPlayer)
-					end)
-					task.wait(10)
-					ReconnectInProgress = false
-				end
-			end
-		end)
-	end)
-end)
 
 ------------------------------------------------------------------
 -- HELPER TELEPORT & AUTO TELEPORT TIAP 1 MENIT (STABIL JANGKA PANJANG)
@@ -1340,6 +1431,20 @@ for _, spot in ipairs(PulauTerpencilSpots) do
 	end)
 end
 
+AddToggle(PlayerTab, "Auto Tap (9,9 Menit)", getgenv().MountRehatConfig.AutoTapFishing, function(v)
+	getgenv().MountRehatConfig.AutoTapFishing = v
+	if v then
+		LastAutoTapTime = tick()
+	end
+end, function() return getgenv().MountRehatConfig.AutoTapFishing end)
+
+AddInput(PlayerTab, "Jeda Auto Click (detik, 9.9m = 594)", getgenv().MountRehatConfig.AutoTapIntervalSec, function(txt)
+	local n = tonumber(txt)
+	if n then
+		getgenv().MountRehatConfig.AutoTapIntervalSec = math.clamp(n, 1, 3600)
+	end
+end, function() return getgenv().MountRehatConfig.AutoTapIntervalSec end)
+
 AddToggle(PlayerTab, "Anti Maju Sendiri Pas Mancing", getgenv().MountRehatConfig.LockPosWhileFishing, function(v)
 	getgenv().MountRehatConfig.LockPosWhileFishing = v
 	if v then
@@ -1360,7 +1465,7 @@ end, function()
 	return getgenv().MountRehatConfig.ShowCoordHud
 end)
 
-AddToggle(PlayerTab, "Anti-AFK (Pancing 15m)", getgenv().MountRehatConfig.AntiAFK, function(v)
+AddToggle(PlayerTab, "Anti-AFK (Tanpa Rejoin)", getgenv().MountRehatConfig.AntiAFK, function(v)
 	getgenv().MountRehatConfig.AntiAFK = v
 	if v then
 		DisableIdledConnections()
