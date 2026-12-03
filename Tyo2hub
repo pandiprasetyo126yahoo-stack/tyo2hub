@@ -183,30 +183,114 @@ local PulauTerpencilSpots = {
 }
 
 ------------------------------------------------------------------
--- ANTI-AFK DIPERBAIKI & AUTO RECONNECT
+-- HELPER KLIK TOMBOL UI & INTERAKSI NPC
 ------------------------------------------------------------------
+local function FireSignalList(signal)
+	if not signal or not firesignal then return false end
+	local okAny = false
+	pcall(function()
+		if getconnections then
+			for _, conn in ipairs(getconnections(signal)) do
+				if conn.Function then
+					task.spawn(conn.Function)
+					okAny = true
+				end
+			end
+		end
+	end)
+	if not okAny then
+		pcall(function()
+			firesignal(signal)
+			okAny = true
+		end)
+	end
+	return okAny
+end
+
+local function TriggerGuiButton(btn)
+	if not btn then return false end
+	local fired = false
+
+	pcall(function()
+		if btn:IsA("TextButton") or btn:IsA("ImageButton") then
+			if FireSignalList(btn.MouseButton1Click) then fired = true end
+			if FireSignalList(btn.Activated) then fired = true end
+			if FireSignalList(btn.MouseButton1Down) then fired = true end
+			if FireSignalList(btn.MouseButton1Up) then fired = true end
+		end
+	end)
+
+	pcall(function()
+		local pos = btn.AbsolutePosition
+		local size = btn.AbsoluteSize
+		local centerX = pos.X + (size.X * 0.5)
+		local centerY = pos.Y + (size.Y * 0.5)
+		if centerX > 0 and centerY > 0 then
+			if VirtualInputManager then
+				VirtualInputManager:SendMouseButtonEvent(centerX, centerY, 0, true, game, 1)
+				task.wait(0.015)
+				VirtualInputManager:SendMouseButtonEvent(centerX, centerY, 0, false, game, 1)
+				fired = true
+			end
+			VirtualUser:ClickButton1(Vector2.new(centerX, centerY), Workspace.CurrentCamera and Workspace.CurrentCamera.CFrame or CFrame.new())
+			fired = true
+		end
+	end)
+
+	return fired
+end
+
+local function FindButtonByKeywords(keywords, excludeHub)
+	excludeHub = (excludeHub == nil) and true or excludeHub
+	local hubGui = PlayerGui:FindFirstChild("MountRehatHubGui")
+
+	for _, obj in ipairs(PlayerGui:GetDescendants()) do
+		if (obj:IsA("TextButton") or obj:IsA("ImageButton")) and obj.Visible and obj.Active then
+			if excludeHub and hubGui and obj:IsDescendantOf(hubGui) then
+				continue
+			end
+
+			local combined = string.lower(obj.Name .. " " .. (obj:IsA("TextButton") and (obj.Text or "") or ""))
+			for _, desc in ipairs(obj:GetDescendants()) do
+				if desc:IsA("TextLabel") then
+					combined = combined .. " " .. string.lower(desc.Text or "")
+				end
+			end
+
+			for _, kw in ipairs(keywords) do
+				if string.find(combined, string.lower(kw), 1, true) then
+					return obj
+				end
+			end
+		end
+	end
+
+	return nil
+end
+
+------------------------------------------------------------------
+-- ANTI-AFK: TEKAN TOMBOL PANCING TIAP 15 MENIT (TANPA JALAN SENDIRI)
+------------------------------------------------------------------
+local ANTI_AFK_INTERVAL_SEC = 15 * 60 -- 900 detik (15 menit)
+
+local function FindFishingButton()
+	local exactOrTap = FindButtonByKeywords({"tap"}, true)
+	if exactOrTap then
+		return exactOrTap
+	end
+	return FindButtonByKeywords({"fish", "pancing", "cast", "reel", "tarik"}, true)
+end
+
 local function SendAntiAFKInputPulse()
 	if not getgenv().MountRehatConfig.AntiAFK then return end
-	local cam = Workspace.CurrentCamera
-	local camCF = cam and cam.CFrame or CFrame.new()
 
 	pcall(function()
 		VirtualUser:CaptureController()
-		VirtualUser:ClickButton2(Vector2.zero, camCF)
 	end)
 
-	if VirtualInputManager then
-		pcall(function()
-			VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.W, false, game)
-			task.wait(0.03)
-			VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.W, false, game)
-		end)
-	end
-
-	if cam then
-		pcall(function()
-			cam.CFrame = camCF
-		end)
+	local fishBtn = FindFishingButton()
+	if fishBtn then
+		TriggerGuiButton(fishBtn)
 	end
 end
 
@@ -234,7 +318,7 @@ local function SetupAntiAFKSystem()
 
 	task.spawn(function()
 		while true do
-			task.wait(45)
+			task.wait(ANTI_AFK_INTERVAL_SEC)
 			if getgenv().MountRehatConfig.AntiAFK then
 				SendAntiAFKInputPulse()
 			end
@@ -375,7 +459,6 @@ local function TeleportToSpotByName(spotName)
 	return false
 end
 
--- Loop Auto TP tahan lama + otomatis angkat karakter jika turun/terbenam di air
 if getgenv().MountRehatAutoTpLoopRunning then
 	getgenv().MountRehatAutoTpToken = (getgenv().MountRehatAutoTpToken or 0) + 1
 end
@@ -413,92 +496,6 @@ task.spawn(function()
 		end
 	end
 end)
-
-------------------------------------------------------------------
--- HELPER KLIK TOMBOL UI & INTERAKSI NPC
-------------------------------------------------------------------
-local function FireSignalList(signal)
-	if not signal or not firesignal then return false end
-	local okAny = false
-	pcall(function()
-		if getconnections then
-			for _, conn in ipairs(getconnections(signal)) do
-				if conn.Function then
-					task.spawn(conn.Function)
-					okAny = true
-				end
-			end
-		end
-	end)
-	if not okAny then
-		pcall(function()
-			firesignal(signal)
-			okAny = true
-		end)
-	end
-	return okAny
-end
-
-local function TriggerGuiButton(btn)
-	if not btn then return false end
-	local fired = false
-
-	pcall(function()
-		if btn:IsA("TextButton") or btn:IsA("ImageButton") then
-			if FireSignalList(btn.MouseButton1Click) then fired = true end
-			if FireSignalList(btn.Activated) then fired = true end
-			if FireSignalList(btn.MouseButton1Down) then fired = true end
-			if FireSignalList(btn.MouseButton1Up) then fired = true end
-		end
-	end)
-
-	pcall(function()
-		local pos = btn.AbsolutePosition
-		local size = btn.AbsoluteSize
-		local centerX = pos.X + (size.X * 0.5)
-		local centerY = pos.Y + (size.Y * 0.5)
-		if centerX > 0 and centerY > 0 then
-			if VirtualInputManager then
-				VirtualInputManager:SendMouseButtonEvent(centerX, centerY, 0, true, game, 1)
-				task.wait(0.015)
-				VirtualInputManager:SendMouseButtonEvent(centerX, centerY, 0, false, game, 1)
-				fired = true
-			end
-			VirtualUser:ClickButton1(Vector2.new(centerX, centerY), Workspace.CurrentCamera and Workspace.CurrentCamera.CFrame or CFrame.new())
-			fired = true
-		end
-	end)
-
-	return fired
-end
-
-local function FindButtonByKeywords(keywords, excludeHub)
-	excludeHub = (excludeHub == nil) and true or excludeHub
-	local hubGui = PlayerGui:FindFirstChild("MountRehatHubGui")
-
-	for _, obj in ipairs(PlayerGui:GetDescendants()) do
-		if (obj:IsA("TextButton") or obj:IsA("ImageButton")) and obj.Visible and obj.Active then
-			if excludeHub and hubGui and obj:IsDescendantOf(hubGui) then
-				continue
-			end
-
-			local combined = string.lower(obj.Name .. " " .. (obj:IsA("TextButton") and (obj.Text or "") or ""))
-			for _, desc in ipairs(obj:GetDescendants()) do
-				if desc:IsA("TextLabel") then
-					combined = combined .. " " .. string.lower(desc.Text or "")
-				end
-			end
-
-			for _, kw in ipairs(keywords) do
-				if string.find(combined, string.lower(kw), 1, true) then
-					return obj
-				end
-			end
-		end
-	end
-
-	return nil
-end
 
 local function TriggerNearestSellPrompt()
 	local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
@@ -1709,7 +1706,7 @@ end, function()
 	return getgenv().MountRehatConfig.ShowCoordHud
 end)
 
-AddToggle(PlayerTab, "Anti-AFK", getgenv().MountRehatConfig.AntiAFK, function(v)
+AddToggle(PlayerTab, "Anti-AFK (Pancing 15m)", getgenv().MountRehatConfig.AntiAFK, function(v)
 	getgenv().MountRehatConfig.AntiAFK = v
 	if v then
 		SendAntiAFKInputPulse()
