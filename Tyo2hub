@@ -27,7 +27,10 @@ local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
 -- KONFIGURASI DEFAULT MOUNT REHAT
 ------------------------------------------------------------------
 local AUTO_CLICK_9_9_MIN_SEC = 9.9 * 60 -- 594 detik (9,9 menit)
-local DEFAULT_FISHING_OFFSET_Y = 18 -- Geser titik klik ke bawah dari tengah tombol
+local DEFAULT_FISHING_OFFSET_Y = 0
+-- Posisi lingkaran tombol pancing di bawah tulisan "TAP" (kanan bawah)
+local DEFAULT_TAP_RATIO_X = 0.865
+local DEFAULT_TAP_RATIO_Y = 0.625
 
 local DefaultConfig = {
 	AutoSaveAll = true,
@@ -35,6 +38,8 @@ local DefaultConfig = {
 	AutoTapFishing = false,
 	AutoTapIntervalSec = AUTO_CLICK_9_9_MIN_SEC,
 	FishingTapOffsetY = DEFAULT_FISHING_OFFSET_Y,
+	TapRatioX = DEFAULT_TAP_RATIO_X,
+	TapRatioY = DEFAULT_TAP_RATIO_Y,
 	ShowCoordHud = false,
 	ExtremePotatoMode = false,
 	HideOtherPlayers = true,
@@ -131,6 +136,12 @@ local function ApplyLoadedConfigData(data)
 	if type(cfg.FishingTapOffsetY) ~= "number" then
 		cfg.FishingTapOffsetY = DEFAULT_FISHING_OFFSET_Y
 	end
+	if type(cfg.TapRatioX) ~= "number" then
+		cfg.TapRatioX = DEFAULT_TAP_RATIO_X
+	end
+	if type(cfg.TapRatioY) ~= "number" then
+		cfg.TapRatioY = DEFAULT_TAP_RATIO_Y
+	end
 	return true
 end
 
@@ -174,7 +185,7 @@ local TeleportSettleUntil = 0
 local AutoClickActionBusy = false
 
 ------------------------------------------------------------------
--- HELPER KLIK TOMBOL UI & AUTO CLICK TOMBOL PANCING (OFFSET KE BAWAH)
+-- HELPER KLIK TOMBOL UI & AUTO CLICK (KHUSUS LINGKARAN TOMBOL DI BAWAH "TAP")
 ------------------------------------------------------------------
 local function GetFishingTapOffsetY()
 	local cfg = getgenv().MountRehatConfig
@@ -183,6 +194,17 @@ local function GetFishingTapOffsetY()
 		return DEFAULT_FISHING_OFFSET_Y
 	end
 	return math.clamp(val, -150, 200)
+end
+
+local function GetConfiguredTapPoint()
+	local cfg = getgenv().MountRehatConfig
+	local cam = Workspace.CurrentCamera
+	local vp = cam and cam.ViewportSize or Vector2.new(800, 600)
+	local rx = math.clamp((cfg and tonumber(cfg.TapRatioX)) or DEFAULT_TAP_RATIO_X, 0.05, 0.98)
+	local ry = math.clamp((cfg and tonumber(cfg.TapRatioY)) or DEFAULT_TAP_RATIO_Y, 0.05, 0.95)
+	local x = (vp.X * rx)
+	local y = (vp.Y * ry) + GetFishingTapOffsetY()
+	return math.clamp(x, 2, math.max(2, vp.X - 2)), math.clamp(y, 2, math.max(2, vp.Y - 2))
 end
 
 local function IsGuiActuallyVisible(obj)
@@ -254,17 +276,66 @@ local function SendScreenTap(x, y)
 	return tapped
 end
 
-local function GetButtonTapPoint(btn)
-	local pos = btn.AbsolutePosition
-	local size = btn.AbsoluteSize
-	local centerX = pos.X + (size.X * 0.5)
-	local offsetY = GetFishingTapOffsetY()
-	-- Prioritaskan area bagian bawah tombol pancing agar tidak mengenai label "tap" di atasnya
-	local baseY = pos.Y + (size.Y * 0.65) + offsetY
-	return ClampToViewport(centerX, baseY)
+local function ExtractButtonText(obj)
+	local parts = {}
+	if obj:IsA("TextButton") and obj.Text and obj.Text ~= "" then
+		table.insert(parts, string.lower(obj.Text))
+	end
+	for _, desc in ipairs(obj:GetDescendants()) do
+		if desc:IsA("TextLabel") and desc.Visible and desc.Text and desc.Text ~= "" then
+			table.insert(parts, string.lower(desc.Text))
+		end
+	end
+	return table.concat(parts, " "), string.lower(obj.Name or "")
 end
 
-local function TriggerFishingButton(btn)
+-- Mencari tombol yang berada di area lingkaran bawah tulisan "TAP" (kanan bawah layar)
+local function FindMarkedTapButton()
+	local hubGui = PlayerGui:FindFirstChild("MountRehatHubGui")
+	local blackGui = PlayerGui:FindFirstChild("MountRehatBlackScreen")
+	local cam = Workspace.CurrentCamera
+	local vp = cam and cam.ViewportSize or Vector2.new(800, 600)
+	local targetX, targetY = GetConfiguredTapPoint()
+
+	local bestBtn = nil
+	local bestScore = math.huge
+
+	for _, obj in ipairs(PlayerGui:GetDescendants()) do
+		if (obj:IsA("TextButton") or obj:IsA("ImageButton")) and obj.Active and IsGuiActuallyVisible(obj) then
+			if (hubGui and obj:IsDescendantOf(hubGui)) or (blackGui and obj:IsDescendantOf(blackGui)) then
+				continue
+			end
+
+			local pos = obj.AbsolutePosition
+			local size = obj.AbsoluteSize
+			local cx = pos.X + (size.X * 0.5)
+			local cy = pos.Y + (size.Y * 0.5)
+
+			-- Batasi ke sisi kanan layar (area tombol TAP) dan bukan bar hotbar bawah
+			local isRightSide = cx >= (vp.X * 0.65)
+			local isAboveBottomHotbar = cy <= (vp.Y * 0.80)
+
+			if isRightSide and isAboveBottomHotbar then
+				local textBlob, nameBlob = ExtractButtonText(obj)
+				local combined = textBlob .. " " .. nameBlob
+				local dist = math.hypot(cx - targetX, cy - targetY)
+
+				-- Utamakan tombol yang mengandung kata "tap" atau berada sangat dekat titik yang ditandai
+				local isTapRelated = string.find(combined, "tap", 1, true) ~= nil
+				local score = isTapRelated and (dist * 0.5) or dist
+
+				if score < bestScore and dist <= (math.min(vp.X, vp.Y) * 0.35) then
+					bestScore = score
+					bestBtn = obj
+				end
+			end
+		end
+	end
+
+	return bestBtn
+end
+
+local function TriggerMarkedButton(btn)
 	if not btn or not btn.Parent or not IsGuiActuallyVisible(btn) then
 		return false
 	end
@@ -273,11 +344,18 @@ local function TriggerFishingButton(btn)
 	pcall(function()
 		local pos = btn.AbsolutePosition
 		local size = btn.AbsoluteSize
-		if size.X > 2 and size.Y > 2 then
-			local tapX, tapY = GetButtonTapPoint(btn)
-			if SendScreenTap(tapX, tapY) then
-				fired = true
-			end
+		local tapX, tapY
+		if size.X > 4 and size.Y > 4 then
+			-- Klik ke bagian lingkaran tombol di bawah teks TAP
+			local isTapText = string.find(string.lower(ExtractButtonText(btn)), "tap", 1, true) ~= nil
+			local baseY = isTapText and (pos.Y + (size.Y * 0.68)) or (pos.Y + (size.Y * 0.5))
+			tapX, tapY = ClampToViewport(pos.X + (size.X * 0.5), baseY + GetFishingTapOffsetY())
+		else
+			tapX, tapY = GetConfiguredTapPoint()
+		end
+
+		if SendScreenTap(tapX, tapY) then
+			fired = true
 		end
 	end)
 
@@ -292,58 +370,6 @@ local function TriggerFishingButton(btn)
 	end)
 
 	return fired
-end
-
-local function ExtractButtonText(obj)
-	local parts = {}
-	if obj:IsA("TextButton") and obj.Text and obj.Text ~= "" then
-		table.insert(parts, string.lower(obj.Text))
-	end
-	for _, desc in ipairs(obj:GetDescendants()) do
-		if desc:IsA("TextLabel") and desc.Visible and desc.Text and desc.Text ~= "" then
-			table.insert(parts, string.lower(desc.Text))
-		end
-	end
-	return table.concat(parts, " "), string.lower(obj.Name or "")
-end
-
-local function FindFishingActionButton()
-	local hubGui = PlayerGui:FindFirstChild("MountRehatHubGui")
-	local blackGui = PlayerGui:FindFirstChild("MountRehatBlackScreen")
-
-	-- 1. Utamakan tombol pancing terlebih dahulu
-	local fishingKeywords = {"fish", "pancing", "cast", "reel", "tarik", "rod"}
-	for _, obj in ipairs(PlayerGui:GetDescendants()) do
-		if (obj:IsA("TextButton") or obj:IsA("ImageButton")) and obj.Active and IsGuiActuallyVisible(obj) then
-			if (hubGui and obj:IsDescendantOf(hubGui)) or (blackGui and obj:IsDescendantOf(blackGui)) then
-				continue
-			end
-			local textBlob, nameBlob = ExtractButtonText(obj)
-			local combined = textBlob .. " " .. nameBlob
-			for _, kw in ipairs(fishingKeywords) do
-				if string.find(combined, kw, 1, true) then
-					return obj
-				end
-			end
-		end
-	end
-
-	-- 2. Fallback bila tombol pancing tidak memakai kata kunci di atas
-	for _, obj in ipairs(PlayerGui:GetDescendants()) do
-		if (obj:IsA("TextButton") or obj:IsA("ImageButton")) and obj.Active and IsGuiActuallyVisible(obj) then
-			if (hubGui and obj:IsDescendantOf(hubGui)) or (blackGui and obj:IsDescendantOf(blackGui)) then
-				continue
-			end
-			local textBlob, nameBlob = ExtractButtonText(obj)
-			if string.find(textBlob, "%f[%a]tap%f[^%a]", 1)
-				or string.find(textBlob, "tap", 1, true)
-				or string.find(nameBlob, "tap", 1, true) then
-				return obj
-			end
-		end
-	end
-
-	return nil
 end
 
 local LastAutoTapTime = 0
@@ -363,13 +389,12 @@ local function ExecuteAutoClickOnce()
 	AutoClickActionBusy = true
 	local ok = false
 	pcall(function()
-		local fishBtn = FindFishingActionButton()
-		if fishBtn then
-			ok = TriggerFishingButton(fishBtn)
+		local markedBtn = FindMarkedTapButton()
+		if markedBtn then
+			ok = TriggerMarkedButton(markedBtn)
 		else
-			local vp = Workspace.CurrentCamera and Workspace.CurrentCamera.ViewportSize or Vector2.new(800, 600)
-			local fallbackX, fallbackY = ClampToViewport(vp.X * 0.5, (vp.Y * 0.65) + GetFishingTapOffsetY())
-			ok = SendScreenTap(fallbackX, fallbackY)
+			local px, py = GetConfiguredTapPoint()
+			ok = SendScreenTap(px, py)
 		end
 	end)
 	AutoClickActionBusy = false
@@ -1440,7 +1465,21 @@ AddInput(PlayerTab, "Jeda Auto Click (detik, 9.9m = 594)", getgenv().MountRehatC
 	end
 end, function() return getgenv().MountRehatConfig.AutoTapIntervalSec end)
 
-AddInput(PlayerTab, "Geser Klik Ke Bawah (px, default 18)", getgenv().MountRehatConfig.FishingTapOffsetY, function(txt)
+AddInput(PlayerTab, "Posisi X Tombol TAP (0.05-0.98, def 0.865)", getgenv().MountRehatConfig.TapRatioX, function(txt)
+	local n = tonumber(txt)
+	if n then
+		getgenv().MountRehatConfig.TapRatioX = math.clamp(n, 0.05, 0.98)
+	end
+end, function() return getgenv().MountRehatConfig.TapRatioX end)
+
+AddInput(PlayerTab, "Posisi Y Tombol TAP (0.05-0.95, def 0.625)", getgenv().MountRehatConfig.TapRatioY, function(txt)
+	local n = tonumber(txt)
+	if n then
+		getgenv().MountRehatConfig.TapRatioY = math.clamp(n, 0.05, 0.95)
+	end
+end, function() return getgenv().MountRehatConfig.TapRatioY end)
+
+AddInput(PlayerTab, "Geser Y Klik (px, default 0)", getgenv().MountRehatConfig.FishingTapOffsetY, function(txt)
 	local n = tonumber(txt)
 	if n then
 		getgenv().MountRehatConfig.FishingTapOffsetY = math.clamp(n, -150, 200)
