@@ -278,6 +278,67 @@ local function SendScreenTap(x, y)
 	return tapped
 end
 
+local function TriggerGuiButton(btn)
+	if not btn then return false end
+	local fired = false
+
+	pcall(function()
+		if btn:IsA("TextButton") or btn:IsA("ImageButton") then
+			if FireSignalList(btn.MouseButton1Click) then fired = true end
+			if FireSignalList(btn.Activated) then fired = true end
+			if FireSignalList(btn.MouseButton1Down) then fired = true end
+			if FireSignalList(btn.MouseButton1Up) then fired = true end
+		end
+	end)
+
+	pcall(function()
+		local pos = btn.AbsolutePosition
+		local size = btn.AbsoluteSize
+		local centerX = pos.X + (size.X * 0.5)
+		local centerY = pos.Y + (size.Y * 0.5)
+		if centerX > 0 and centerY > 0 then
+			if VirtualInputManager then
+				VirtualInputManager:SendMouseButtonEvent(centerX, centerY, 0, true, game, 1)
+				task.wait(0.015)
+				VirtualInputManager:SendMouseButtonEvent(centerX, centerY, 0, false, game, 1)
+				fired = true
+			end
+			VirtualUser:ClickButton1(Vector2.new(centerX, centerY), Workspace.CurrentCamera and Workspace.CurrentCamera.CFrame or CFrame.new())
+			fired = true
+		end
+	end)
+
+	return fired
+end
+
+local function FindButtonByKeywords(keywords, excludeHub)
+	excludeHub = (excludeHub == nil) and true or excludeHub
+	local hubGui = PlayerGui:FindFirstChild("MountRehatHubGui")
+
+	for _, obj in ipairs(PlayerGui:GetDescendants()) do
+		if (obj:IsA("TextButton") or obj:IsA("ImageButton")) and obj.Visible and obj.Active then
+			if excludeHub and hubGui and obj:IsDescendantOf(hubGui) then
+				continue
+			end
+
+			local combined = string.lower(obj.Name .. " " .. (obj:IsA("TextButton") and (obj.Text or "") or ""))
+			for _, desc in ipairs(obj:GetDescendants()) do
+				if desc:IsA("TextLabel") then
+					combined = combined .. " " .. string.lower(desc.Text or "")
+				end
+			end
+
+			for _, kw in ipairs(keywords) do
+				if string.find(combined, string.lower(kw), 1, true) then
+					return obj
+				end
+			end
+		end
+	end
+
+	return nil
+end
+
 local function ExtractButtonText(obj)
 	local parts = {}
 	if obj:IsA("TextButton") and obj.Text and obj.Text ~= "" then
@@ -446,13 +507,35 @@ task.spawn(function()
 end)
 
 ------------------------------------------------------------------
--- ANTI-AFK: STABIL TANPA REJOIN & AMAN DARI IDLE KICK
+-- ANTI-AFK: TEKAN TOMBOL LOMPAT TIAP 15 MENIT (TANPA PENCET W)
 ------------------------------------------------------------------
-local ANTI_AFK_INTERVAL_SEC = 180 -- 3 menit sekali
-local LastAntiAFKPulse = 0
-local AntiAFKPulseRunning = false
+local AntiAFKModule = {}
+AntiAFKModule.IntervalSec = 15 * 60 -- 900 detik (15 menit)
+AntiAFKModule.Enabled = (getgenv().MountRehatConfig and getgenv().MountRehatConfig.AntiAFK ~= false)
 
-local function DisableIdledConnections()
+local function FindJumpGuiButton()
+	local hubGui = PlayerGui:FindFirstChild("MountRehatHubGui")
+	local blackGui = PlayerGui:FindFirstChild("MountRehatBlackScreen")
+	for _, obj in ipairs(PlayerGui:GetDescendants()) do
+		if (obj:IsA("TextButton") or obj:IsA("ImageButton")) and obj.Active and IsGuiActuallyVisible(obj) then
+			if (hubGui and obj:IsDescendantOf(hubGui)) or (blackGui and obj:IsDescendantOf(blackGui)) then
+				continue
+			end
+			local combined = string.lower(obj.Name .. " " .. (obj:IsA("TextButton") and (obj.Text or "") or ""))
+			for _, desc in ipairs(obj:GetDescendants()) do
+				if desc:IsA("TextLabel") then
+					combined = combined .. " " .. string.lower(desc.Text or "")
+				end
+			end
+			if string.find(combined, "jump", 1, true) or string.find(combined, "lompat", 1, true) then
+				return obj
+			end
+		end
+	end
+	return nil
+end
+
+function AntiAFKModule:DisconnectIdledListeners()
 	pcall(function()
 		if getconnections then
 			for _, conn in ipairs(getconnections(LocalPlayer.Idled)) do
@@ -466,66 +549,91 @@ local function DisableIdledConnections()
 	end)
 end
 
-local function SendAntiAFKInputPulse(force)
-	local cfg = getgenv().MountRehatConfig
-	if not cfg or not cfg.AntiAFK then return end
-	if IsTeleportingNow or AntiAFKPulseRunning then return end
-
-	local now = tick()
-	if not force and (now - LastAntiAFKPulse) < 30 then
+function AntiAFKModule:SendPulse()
+	if not self.Enabled then return end
+	if getgenv().MountRehatConfig and getgenv().MountRehatConfig.AntiAFK == false then
 		return
 	end
 
-	AntiAFKPulseRunning = true
-	LastAntiAFKPulse = now
-
 	pcall(function()
-		DisableIdledConnections()
 		VirtualUser:CaptureController()
-		VirtualUser:ClickButton2(Vector2.zero)
+		local camCF = Workspace.CurrentCamera and Workspace.CurrentCamera.CFrame or CFrame.new()
+		VirtualUser:Button2Down(Vector2.new(0, 0), camCF)
+		task.wait(0.05)
+		VirtualUser:Button2Up(Vector2.new(0, 0), camCF)
 	end)
 
-	pcall(function()
-		if VirtualInputManager then
-			VirtualInputManager:SendMouseMoveEvent(10, 10, game)
-			task.wait(0.02)
-			VirtualInputManager:SendMouseMoveEvent(12, 12, game)
-		end
-	end)
-
-	AntiAFKPulseRunning = false
-end
-
-local function SetupAntiAFKSystem()
-	DisableIdledConnections()
-
-	if not getgenv().MountRehatIdledHooked then
-		getgenv().MountRehatIdledHooked = true
-		LocalPlayer.Idled:Connect(function()
-			DisableIdledConnections()
-			if getgenv().MountRehatConfig and getgenv().MountRehatConfig.AntiAFK then
-				SendAntiAFKInputPulse(true)
-			end
+	local char = LocalPlayer.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if hum then
+		pcall(function()
+			hum.Sit = false
+			hum.Jump = true
+			hum:ChangeState(Enum.HumanoidStateType.Jumping)
 		end)
 	end
+
+	local jumpBtn = FindJumpGuiButton()
+	if jumpBtn then
+		TriggerGuiButton(jumpBtn)
+	end
+
+	if VirtualInputManager then
+		pcall(function()
+			VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Space, false, game)
+			task.wait(0.06)
+			VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Space, false, game)
+		end)
+	end
+end
+
+function AntiAFKModule:SetEnabled(state)
+	self.Enabled = not not state
+	if getgenv().MountRehatConfig then
+		getgenv().MountRehatConfig.AntiAFK = self.Enabled
+	end
+	if self.Enabled then
+		self:DisconnectIdledListeners()
+		self:SendPulse()
+	end
+end
+
+function AntiAFKModule:Init()
+	if self._initialized then
+		self:SetEnabled(self.Enabled)
+		return
+	end
+	self._initialized = true
+	self:DisconnectIdledListeners()
+
+	LocalPlayer.Idled:Connect(function()
+		if self.Enabled then
+			self:SendPulse()
+		end
+	end)
 
 	getgenv().MountRehatAntiAFKToken = (getgenv().MountRehatAntiAFKToken or 0) + 1
 	local myToken = getgenv().MountRehatAntiAFKToken
 
 	task.spawn(function()
 		while getgenv().MountRehatAntiAFKToken == myToken do
-			local elapsed = 0
-			while getgenv().MountRehatAntiAFKToken == myToken and elapsed < ANTI_AFK_INTERVAL_SEC do
-				task.wait(5)
-				elapsed += 5
-			end
-			if getgenv().MountRehatAntiAFKToken == myToken
-				and getgenv().MountRehatConfig
-				and getgenv().MountRehatConfig.AntiAFK then
-				SendAntiAFKInputPulse(true)
+			task.wait(self.IntervalSec)
+			if getgenv().MountRehatAntiAFKToken == myToken and self.Enabled then
+				self:SendPulse()
 			end
 		end
 	end)
+end
+
+getgenv().MountRehatAntiAFKModule = AntiAFKModule
+
+local function SendAntiAFKInputPulse()
+	AntiAFKModule:SendPulse()
+end
+
+local function SetupAntiAFKSystem()
+	AntiAFKModule:SetEnabled(getgenv().MountRehatConfig and getgenv().MountRehatConfig.AntiAFK)
+	AntiAFKModule:Init()
 end
 
 SetupAntiAFKSystem()
@@ -1039,8 +1147,8 @@ local function MakeDraggable(guiObject, handleObject)
 	end)
 
 	handleObject.InputChanged:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
-			dragInput = input
+		if input == dragInput and dragging then
+			update(input)
 		end
 	end)
 
@@ -1496,13 +1604,9 @@ end, function()
 	return getgenv().MountRehatConfig.ShowCoordHud
 end)
 
-AddToggle(PlayerTab, "Anti-AFK (Tanpa Rejoin)", getgenv().MountRehatConfig.AntiAFK, function(v)
-	getgenv().MountRehatConfig.AntiAFK = v
-	if v then
-		DisableIdledConnections()
-		SendAntiAFKInputPulse(true)
-	end
-end, function() return getgenv().MountRehatConfig.AntiAFK end)
+AddToggle(PlayerTab, "Anti-AFK (Lompat 15m)", getgenv().MountRehatConfig.AntiAFK, function(v)
+	AntiAFKModule:SetEnabled(v)
+end, function() return AntiAFKModule.Enabled end)
 
 local CopyPosBtn = Instance.new("TextButton")
 CopyPosBtn.Parent = PlayerTab
@@ -1602,6 +1706,7 @@ rdc.CornerRadius = UDim.new(0, 6)
 rdc.Parent = ResetDefaultBtn
 ResetDefaultBtn.MouseButton1Click:Connect(function()
 	getgenv().MountRehatConfig = CloneTable(DefaultConfig)
+	AntiAFKModule:SetEnabled(getgenv().MountRehatConfig.AntiAFK)
 	NotifyConfigSync()
 	SaveAllFeaturesNow(true)
 	ResetDefaultBtn.Text = "✅ Reset Default Selesai!"
@@ -1723,6 +1828,7 @@ end)
 ------------------------------------------------------------------
 -- SINKRONISASI UI, AUTO SAVE LOOP & JALANKAN FITUR TERSIMPAN
 ------------------------------------------------------------------
+AntiAFKModule:SetEnabled(getgenv().MountRehatConfig.AntiAFK)
 NotifyConfigSync()
 
 if getgenv().MountRehatConfig.ExtremePotatoMode then
