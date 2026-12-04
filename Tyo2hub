@@ -1,5 +1,5 @@
 -- ==============================================================================
--- TYO HUB V3 - MOUNT REHAT EDITION (WITHOUT SUMMIT, AUTO FISHING & TRADE)
+-- TYO HUB V3 - MOUNT REHAT EDITION (TELEPORT, PLAYER & PERFORMA)
 -- ==============================================================================
 if not game:IsLoaded() then
 	game.Loaded:Wait()
@@ -12,13 +12,11 @@ end
 getgenv().MountRehatHubLoaded = true
 
 local Players = game:GetService("Players")
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local HttpService = game:GetService("HttpService")
 local VirtualUser = game:GetService("VirtualUser")
 local VirtualInputManager = pcall(function() return game:GetService("VirtualInputManager") end) and game:GetService("VirtualInputManager") or nil
-local CoreGui = game:GetService("CoreGui")
 local UIS = game:GetService("UserInputService")
-local TeleportService = game:GetService("TeleportService")
+local RunService = game:GetService("RunService")
 local Stats = game:GetService("Stats")
 local Lighting = game:GetService("Lighting")
 local Workspace = game:GetService("Workspace")
@@ -28,31 +26,24 @@ local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
 ------------------------------------------------------------------
 -- KONFIGURASI DEFAULT MOUNT REHAT
 ------------------------------------------------------------------
+local AUTO_CLICK_DEFAULT_SEC = 10
+local DEFAULT_FISHING_OFFSET_Y = 0
+-- Posisi lingkaran tombol pancing di bawah tulisan "TAP" (kanan bawah)
+local DEFAULT_TAP_RATIO_X = 0.865
+local DEFAULT_TAP_RATIO_Y = 0.625
+
 local DefaultConfig = {
 	AutoSaveAll = true,
 	AntiAFK = true,
+	AutoTapFishing = false,
+	AutoTapIntervalSec = AUTO_CLICK_DEFAULT_SEC,
+	FishingTapOffsetY = DEFAULT_FISHING_OFFSET_Y,
+	TapRatioX = DEFAULT_TAP_RATIO_X,
+	TapRatioY = DEFAULT_TAP_RATIO_Y,
 	ShowCoordHud = false,
 	ExtremePotatoMode = false,
 	HideOtherPlayers = true,
 	HideAllPetsAndFish = true,
-	-- Konfigurasi Sell, Exchange Core & Auto Favorite
-	FastSellNoTp = false,
-	AutoSell = true,
-	SellIntervalMin = 3,
-	AutoExchangeFishToCore = true,
-	AutoTpToCoreExchange = false,
-	ExchangeFishIntervalMin = 3,
-	AutoFavoriteEvent = true,
-	AutoFavoriteForgottenBoss = true,
-	FavoriteIntervalSec = 1.5,
-	EventFavoriteKeywords = {
-		"savanna", "hongyoku", "basic core", "crocodile", "obake", "crown", "astralune"
-	},
-	ForgottenBossKeywords = {
-		"forgotten", "boss", "astralune"
-	},
-	-- Konfigurasi Auto Teleport & Player
-	AutoTpToSell = false,
 	AutoTp1Min = true,
 	AutoTpIntervalSec = 60,
 	SelectedTpName = "Spot Kolam Patung (-6804.2, -8901.9)",
@@ -72,8 +63,6 @@ local function CloneTable(tbl)
 end
 
 getgenv().MountRehatConfig = CloneTable(DefaultConfig)
-getgenv().MountRehatConfig.SellNpcCFrame = CFrame.new(-6466.4, 1280.4, -9710.4)
-getgenv().MountRehatConfig.CoreExchangeCFrame = CFrame.new(-6820.4, 1285.4, -9333.3)
 
 ------------------------------------------------------------------
 -- AUTO SAVE & LOAD ALL FITUR
@@ -104,7 +93,6 @@ local function SerializeCurrentConfig()
 			payload[key] = val
 		end
 	end
-	payload.ExtremePotatoMode = false
 	return payload
 end
 
@@ -142,7 +130,20 @@ local function ApplyLoadedConfigData(data)
 			end
 		end
 	end
-	cfg.ExtremePotatoMode = false
+	if type(cfg.AutoTapIntervalSec) ~= "number" or cfg.AutoTapIntervalSec < 1 then
+		cfg.AutoTapIntervalSec = AUTO_CLICK_DEFAULT_SEC
+	else
+		cfg.AutoTapIntervalSec = math.clamp(cfg.AutoTapIntervalSec, 1, 3600)
+	end
+	if type(cfg.FishingTapOffsetY) ~= "number" then
+		cfg.FishingTapOffsetY = DEFAULT_FISHING_OFFSET_Y
+	end
+	if type(cfg.TapRatioX) ~= "number" then
+		cfg.TapRatioX = DEFAULT_TAP_RATIO_X
+	end
+	if type(cfg.TapRatioY) ~= "number" then
+		cfg.TapRatioY = DEFAULT_TAP_RATIO_Y
+	end
 	return true
 end
 
@@ -164,7 +165,6 @@ local function LoadAllFeaturesNow()
 		loaded = ApplyLoadedConfigData(getgenv().MountRehatSavedCache)
 	end
 
-	getgenv().MountRehatConfig.ExtremePotatoMode = false
 	return loaded
 end
 
@@ -182,241 +182,52 @@ local PulauTerpencilSpots = {
 	{"Trading House", CFrame.new(-6637.5, 1284.8, -9694.1)}
 }
 
+local IsTeleportingNow = false
+local TeleportSettleUntil = 0
+local AutoClickActionBusy = false
+
 ------------------------------------------------------------------
--- ANTI-AFK DIPERBAIKI & AUTO RECONNECT
+-- HELPER KLIK TOMBOL UI & AUTO CLICK (KHUSUS LINGKARAN TOMBOL DI BAWAH "TAP")
 ------------------------------------------------------------------
-local function SendAntiAFKInputPulse()
-	if not getgenv().MountRehatConfig.AntiAFK then return end
+local function GetFishingTapOffsetY()
+	local cfg = getgenv().MountRehatConfig
+	local val = cfg and tonumber(cfg.FishingTapOffsetY)
+	if val == nil then
+		return DEFAULT_FISHING_OFFSET_Y
+	end
+	return math.clamp(val, -150, 200)
+end
+
+local function GetConfiguredTapPoint()
+	local cfg = getgenv().MountRehatConfig
 	local cam = Workspace.CurrentCamera
-	local camCF = cam and cam.CFrame or CFrame.new()
+	local vp = cam and cam.ViewportSize or Vector2.new(800, 600)
+	local rx = math.clamp((cfg and tonumber(cfg.TapRatioX)) or DEFAULT_TAP_RATIO_X, 0.05, 0.98)
+	local ry = math.clamp((cfg and tonumber(cfg.TapRatioY)) or DEFAULT_TAP_RATIO_Y, 0.05, 0.95)
+	local x = (vp.X * rx)
+	local y = (vp.Y * ry) + GetFishingTapOffsetY()
+	return math.clamp(x, 2, math.max(2, vp.X - 2)), math.clamp(y, 2, math.max(2, vp.Y - 2))
+end
 
-	pcall(function()
-		VirtualUser:CaptureController()
-		VirtualUser:ClickButton2(Vector2.zero, camCF)
-	end)
-
-	if VirtualInputManager then
-		pcall(function()
-			VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.W, false, game)
-			task.wait(0.03)
-			VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.W, false, game)
-		end)
+local function IsGuiActuallyVisible(obj)
+	local cur = obj
+	while cur and cur ~= PlayerGui do
+		if cur:IsA("GuiObject") then
+			if not cur.Visible then
+				return false
+			end
+			if cur.AbsoluteSize.X <= 1 or cur.AbsoluteSize.Y <= 1 then
+				return false
+			end
+		end
+		if cur:IsA("LayerCollector") and not cur.Enabled then
+			return false
+		end
+		cur = cur.Parent
 	end
-
-	if cam then
-		pcall(function()
-			cam.CFrame = camCF
-		end)
-	end
-end
-
-local function SetupAntiAFKSystem()
-	if getgenv().MountRehatAntiAFKReady then return end
-	getgenv().MountRehatAntiAFKReady = true
-
-	pcall(function()
-		if getconnections then
-			for _, conn in ipairs(getconnections(LocalPlayer.Idled)) do
-				if conn.Disable then
-					conn:Disable()
-				elseif conn.Disconnect then
-					conn:Disconnect()
-				end
-			end
-		end
-	end)
-
-	LocalPlayer.Idled:Connect(function()
-		if getgenv().MountRehatConfig.AntiAFK then
-			SendAntiAFKInputPulse()
-		end
-	end)
-
-	task.spawn(function()
-		while true do
-			task.wait(45)
-			if getgenv().MountRehatConfig.AntiAFK then
-				SendAntiAFKInputPulse()
-			end
-		end
-	end)
-end
-
-SetupAntiAFKSystem()
-
-task.spawn(function()
-	pcall(function()
-		CoreGui.ChildAdded:Connect(function(child)
-			if child.Name == "ErrorPrompt" or child.Name == "DisconnectPrompt" then
-				SaveAllFeaturesNow(true)
-				task.wait(2)
-				pcall(function()
-					TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, LocalPlayer)
-				end)
-			end
-		end)
-	end)
-end)
-
-------------------------------------------------------------------
--- HELPER TELEPORT & AUTO TELEPORT (ANTI MACET LAMA + ANTI TENGGELAM)
-------------------------------------------------------------------
-local function ReleaseSeatAndMount()
-	pcall(function()
-		local char = LocalPlayer.Character
-		local hum = char and char:FindFirstChildOfClass("Humanoid")
-		if hum then
-			hum.Sit = false
-			hum.PlatformStand = false
-			if hum.SeatPart then
-				hum.SeatPart = nil
-			end
-		end
-
-		if char then
-			for _, desc in ipairs(char:GetDescendants()) do
-				if desc:IsA("WeldConstraint") or desc:IsA("ManualWeld") then
-					local part0 = desc.Part0
-					local part1 = desc.Part1
-					local isMountWeld = (part0 and not part0:IsDescendantOf(char)) or (part1 and not part1:IsDescendantOf(char))
-					if isMountWeld then
-						desc.Enabled = false
-					end
-				end
-			end
-		end
-	end)
-end
-
-local function IsCharacterInWater(char, hum)
-	if not char or not hum then return false end
-	local ok, state = pcall(function() return hum:GetState() end)
-	if ok and state == Enum.HumanoidStateType.Swimming then
-		return true
-	end
-	return false
-end
-
-local function ApplyCharacterCFrameSafe(cf)
-	local char = LocalPlayer.Character
-	if not char then return false end
-
-	local hrp = char:FindFirstChild("HumanoidRootPart")
-	local hum = char:FindFirstChildOfClass("Humanoid")
-	if not hrp or not hrp.Parent then return false end
-
-	pcall(function()
-		ReleaseSeatAndMount()
-		if hum then
-			if IsCharacterInWater(char, hum) then
-				hum:ChangeState(Enum.HumanoidStateType.GettingUp)
-			else
-				hum:ChangeState(Enum.HumanoidStateType.Running)
-			end
-		end
-
-		for _, part in ipairs(char:GetDescendants()) do
-			if part:IsA("BasePart") then
-				part.AssemblyLinearVelocity = Vector3.zero
-				part.AssemblyAngularVelocity = Vector3.zero
-			end
-		end
-
-		hrp.Anchored = false
-		if char.PrimaryPart then
-			char:PivotTo(cf)
-		else
-			hrp.CFrame = cf
-		end
-		hrp.CFrame = cf
-	end)
-
 	return true
 end
 
-local function ForceTeleportCFrame(targetCF, retries)
-	retries = retries or 5
-	local dest = targetCF + Vector3.new(0, 3.0, 0)
-
-	for _ = 1, retries do
-		local char = LocalPlayer.Character
-		local hrp = char and char:FindFirstChild("HumanoidRootPart")
-		if hrp and hrp.Parent then
-			pcall(function()
-				LocalPlayer:RequestStreamAroundAsync(dest.Position, 10)
-			end)
-			ApplyCharacterCFrameSafe(dest)
-			task.wait(0.08)
-
-			if hrp.Parent and (hrp.Position - dest.Position).Magnitude < 10 then
-				pcall(function()
-					hrp.AssemblyLinearVelocity = Vector3.zero
-					hrp.AssemblyAngularVelocity = Vector3.zero
-				end)
-				task.wait(0.15)
-				if (hrp.Position - dest.Position).Magnitude < 12 then
-					return true
-				end
-			end
-		else
-			task.wait(0.12)
-		end
-	end
-
-	return false
-end
-
-local function TeleportToSpotByName(spotName)
-	for _, entry in ipairs(PulauTerpencilSpots) do
-		if entry[1] == spotName and typeof(entry[2]) == "CFrame" then
-			return ForceTeleportCFrame(entry[2], 5)
-		end
-	end
-	return false
-end
-
--- Loop Auto TP tahan lama + otomatis angkat karakter jika turun/terbenam di air
-if getgenv().MountRehatAutoTpLoopRunning then
-	getgenv().MountRehatAutoTpToken = (getgenv().MountRehatAutoTpToken or 0) + 1
-end
-getgenv().MountRehatAutoTpLoopRunning = true
-local myAutoTpToken = (getgenv().MountRehatAutoTpToken or 0) + 1
-getgenv().MountRehatAutoTpToken = myAutoTpToken
-
-task.spawn(function()
-	local lastTpTime = os.clock()
-	while getgenv().MountRehatAutoTpToken == myAutoTpToken do
-		task.wait(0.4)
-		local cfg = getgenv().MountRehatConfig
-		if not cfg then continue end
-
-		local char = LocalPlayer.Character
-		local hum = char and char:FindFirstChildOfClass("Humanoid")
-		local hrp = char and char:FindFirstChild("HumanoidRootPart")
-
-		if cfg.AutoTp1Min then
-			local intervalSec = math.max(tonumber(cfg.AutoTpIntervalSec) or 60, 5)
-			local now = os.clock()
-			if (now - lastTpTime) >= intervalSec then
-				lastTpTime = now
-				pcall(function()
-					TeleportToSpotByName(cfg.SelectedTpName)
-				end)
-			elseif char and hum and hrp and IsCharacterInWater(char, hum) then
-				lastTpTime = now
-				pcall(function()
-					TeleportToSpotByName(cfg.SelectedTpName)
-				end)
-			end
-		else
-			lastTpTime = os.clock()
-		end
-	end
-end)
-
-------------------------------------------------------------------
--- HELPER KLIK TOMBOL UI & INTERAKSI NPC
-------------------------------------------------------------------
 local function FireSignalList(signal)
 	if not signal or not firesignal then return false end
 	local okAny = false
@@ -437,6 +248,34 @@ local function FireSignalList(signal)
 		end)
 	end
 	return okAny
+end
+
+local function ClampToViewport(x, y)
+	local cam = Workspace.CurrentCamera
+	local vp = cam and cam.ViewportSize or Vector2.new(800, 600)
+	local safeX = math.clamp(x, 2, math.max(2, vp.X - 2))
+	local safeY = math.clamp(y, 2, math.max(2, vp.Y - 2))
+	return safeX, safeY
+end
+
+local function SendScreenTap(x, y)
+	local tapX, tapY = ClampToViewport(x, y)
+	local tapped = false
+	pcall(function()
+		if VirtualInputManager then
+			VirtualInputManager:SendMouseButtonEvent(tapX, tapY, 0, true, game, 1)
+			task.wait(0.03)
+			VirtualInputManager:SendMouseButtonEvent(tapX, tapY, 0, false, game, 1)
+			tapped = true
+		end
+	end)
+	pcall(function()
+		VirtualUser:CaptureController()
+		local camCF = Workspace.CurrentCamera and Workspace.CurrentCamera.CFrame or CFrame.new()
+		VirtualUser:ClickButton1(Vector2.new(tapX, tapY), camCF)
+		tapped = true
+	end)
+	return tapped
 end
 
 local function TriggerGuiButton(btn)
@@ -472,481 +311,647 @@ local function TriggerGuiButton(btn)
 	return fired
 end
 
-local function FindButtonByKeywords(keywords, excludeHub)
-	excludeHub = (excludeHub == nil) and true or excludeHub
+local function ExtractButtonText(obj)
+	local parts = {}
+	if obj:IsA("TextButton") and obj.Text and obj.Text ~= "" then
+		table.insert(parts, string.lower(obj.Text))
+	end
+	for _, desc in ipairs(obj:GetDescendants()) do
+		if desc:IsA("TextLabel") and desc.Visible and desc.Text and desc.Text ~= "" then
+			table.insert(parts, string.lower(desc.Text))
+		end
+	end
+	return table.concat(parts, " "), string.lower(obj.Name or "")
+end
+
+-- Mencari tombol yang berada di area lingkaran bawah tulisan "TAP" (kanan bawah layar)
+local function FindMarkedTapButton()
 	local hubGui = PlayerGui:FindFirstChild("MountRehatHubGui")
+	local blackGui = PlayerGui:FindFirstChild("MountRehatBlackScreen")
+	local cam = Workspace.CurrentCamera
+	local vp = cam and cam.ViewportSize or Vector2.new(800, 600)
+	local targetX, targetY = GetConfiguredTapPoint()
+
+	local bestBtn = nil
+	local bestScore = math.huge
 
 	for _, obj in ipairs(PlayerGui:GetDescendants()) do
-		if (obj:IsA("TextButton") or obj:IsA("ImageButton")) and obj.Visible and obj.Active then
-			if excludeHub and hubGui and obj:IsDescendantOf(hubGui) then
+		if (obj:IsA("TextButton") or obj:IsA("ImageButton")) and obj.Active and IsGuiActuallyVisible(obj) then
+			if (hubGui and obj:IsDescendantOf(hubGui)) or (blackGui and obj:IsDescendantOf(blackGui)) then
 				continue
 			end
 
+			local pos = obj.AbsolutePosition
+			local size = obj.AbsoluteSize
+			local cx = pos.X + (size.X * 0.5)
+			local cy = pos.Y + (size.Y * 0.5)
+
+			-- Batasi ke sisi kanan layar (area tombol TAP) dan bukan bar hotbar bawah
+			local isRightSide = cx >= (vp.X * 0.65)
+			local isAboveBottomHotbar = cy <= (vp.Y * 0.80)
+
+			if isRightSide and isAboveBottomHotbar then
+				local textBlob, nameBlob = ExtractButtonText(obj)
+				local combined = textBlob .. " " .. nameBlob
+				local dist = math.hypot(cx - targetX, cy - targetY)
+
+				-- Utamakan tombol yang mengandung kata "tap" atau berada sangat dekat titik yang ditandai
+				local isTapRelated = string.find(combined, "tap", 1, true) ~= nil
+				local score = isTapRelated and (dist * 0.5) or dist
+
+				if score < bestScore and dist <= (math.min(vp.X, vp.Y) * 0.35) then
+					bestScore = score
+					bestBtn = obj
+				end
+			end
+		end
+	end
+
+	return bestBtn
+end
+
+local function TriggerMarkedButton(btn)
+	if not btn or not btn.Parent or not IsGuiActuallyVisible(btn) then
+		return false
+	end
+	local fired = false
+
+	pcall(function()
+		local pos = btn.AbsolutePosition
+		local size = btn.AbsoluteSize
+		local tapX, tapY
+		if size.X > 4 and size.Y > 4 then
+			-- Klik ke bagian lingkaran tombol di bawah teks TAP
+			local isTapText = string.find(string.lower(ExtractButtonText(btn)), "tap", 1, true) ~= nil
+			local baseY = isTapText and (pos.Y + (size.Y * 0.68)) or (pos.Y + (size.Y * 0.5))
+			tapX, tapY = ClampToViewport(pos.X + (size.X * 0.5), baseY + GetFishingTapOffsetY())
+		else
+			tapX, tapY = GetConfiguredTapPoint()
+		end
+
+		if SendScreenTap(tapX, tapY) then
+			fired = true
+		end
+	end)
+
+	pcall(function()
+		if btn:IsA("TextButton") or btn:IsA("ImageButton") then
+			if FireSignalList(btn.MouseButton1Click) then fired = true end
+			if FireSignalList(btn.Activated) then fired = true end
+			if FireSignalList(btn.MouseButton1Down) then fired = true end
+			task.wait(0.02)
+			if FireSignalList(btn.MouseButton1Up) then fired = true end
+		end
+	end)
+
+	return fired
+end
+
+local LastAutoTapTime = 0
+local AutoTapBusy = false
+
+local function GetAutoTapIntervalSec()
+	local cfg = getgenv().MountRehatConfig
+	local val = cfg and tonumber(cfg.AutoTapIntervalSec)
+	if not val or val <= 0 then
+		return AUTO_CLICK_DEFAULT_SEC
+	end
+	return math.clamp(val, 1, 3600)
+end
+
+local function ExecuteAutoClickOnce()
+	if AutoClickActionBusy then return false end
+	AutoClickActionBusy = true
+	local ok = false
+	pcall(function()
+		local markedBtn = FindMarkedTapButton()
+		if markedBtn then
+			ok = TriggerMarkedButton(markedBtn)
+		else
+			local px, py = GetConfiguredTapPoint()
+			ok = SendScreenTap(px, py)
+		end
+	end)
+	AutoClickActionBusy = false
+	return ok
+end
+
+local function TryAutoTapFishingOnce(forceNow)
+	local cfg = getgenv().MountRehatConfig
+	if not cfg or not cfg.AutoTapFishing then return false end
+	if IsTeleportingNow or tick() < TeleportSettleUntil then return false end
+	if AutoTapBusy then return false end
+
+	local interval = GetAutoTapIntervalSec()
+	local now = tick()
+	if not forceNow and LastAutoTapTime > 0 and (now - LastAutoTapTime) < interval then
+		return false
+	end
+
+	AutoTapBusy = true
+	LastAutoTapTime = now
+	local ok = ExecuteAutoClickOnce()
+	AutoTapBusy = false
+	return ok
+end
+
+if getgenv().MountRehatAutoTapLoopRunning then
+	getgenv().MountRehatAutoTapToken = (getgenv().MountRehatAutoTapToken or 0) + 1
+end
+getgenv().MountRehatAutoTapLoopRunning = true
+local myAutoTapToken = (getgenv().MountRehatAutoTapToken or 0) + 1
+getgenv().MountRehatAutoTapToken = myAutoTapToken
+
+task.spawn(function()
+	while getgenv().MountRehatAutoTapToken == myAutoTapToken do
+		local cfg = getgenv().MountRehatConfig
+		if cfg and cfg.AutoTapFishing then
+			local interval = GetAutoTapIntervalSec()
+			local elapsed = (LastAutoTapTime == 0) and interval or (tick() - LastAutoTapTime)
+			if elapsed >= interval then
+				TryAutoTapFishingOnce(true)
+			end
+			task.wait(0.25)
+		else
+			task.wait(0.5)
+		end
+	end
+end)
+
+------------------------------------------------------------------
+-- ANTI-AFK: TEKAN TOMBOL LOMPAT TIAP 15 MENIT (TANPA PENCET W)
+------------------------------------------------------------------
+local AntiAFKModule = {}
+AntiAFKModule.IntervalSec = 15 * 60 -- 900 detik (15 menit)
+AntiAFKModule.Enabled = (getgenv().MountRehatConfig and getgenv().MountRehatConfig.AntiAFK ~= false)
+
+local function FindJumpGuiButton()
+	local hubGui = PlayerGui:FindFirstChild("MountRehatHubGui")
+	local blackGui = PlayerGui:FindFirstChild("MountRehatBlackScreen")
+	for _, obj in ipairs(PlayerGui:GetDescendants()) do
+		if (obj:IsA("TextButton") or obj:IsA("ImageButton")) and obj.Active and IsGuiActuallyVisible(obj) then
+			if (hubGui and obj:IsDescendantOf(hubGui)) or (blackGui and obj:IsDescendantOf(blackGui)) then
+				continue
+			end
 			local combined = string.lower(obj.Name .. " " .. (obj:IsA("TextButton") and (obj.Text or "") or ""))
 			for _, desc in ipairs(obj:GetDescendants()) do
 				if desc:IsA("TextLabel") then
 					combined = combined .. " " .. string.lower(desc.Text or "")
 				end
 			end
-
-			for _, kw in ipairs(keywords) do
-				if string.find(combined, string.lower(kw), 1, true) then
-					return obj
-				end
+			if string.find(combined, "jump", 1, true) or string.find(combined, "lompat", 1, true) then
+				return obj
 			end
 		end
 	end
-
 	return nil
 end
 
-local function TriggerNearestSellPrompt()
-	local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-	if not hrp then return false end
-
-	local bestPrompt = nil
-	local bestDist = 30
-
-	for _, obj in ipairs(Workspace:GetDescendants()) do
-		if obj:IsA("ProximityPrompt") and obj.Enabled then
-			local parentPart = obj.Parent and (obj.Parent:IsA("BasePart") and obj.Parent or obj.Parent:FindFirstChildWhichIsA("BasePart", true))
-			if parentPart then
-				local d = (parentPart.Position - hrp.Position).Magnitude
-				local infoText = string.lower((obj.ObjectText or "") .. " " .. (obj.ActionText or "") .. " " .. obj:GetFullName())
-				if d < bestDist and (d < 14 or string.find(infoText, "sell") or string.find(infoText, "jual") or string.find(infoText, "santuy")) then
-					bestDist = d
-					bestPrompt = obj
-				end
-			end
-		elseif obj:IsA("ClickDetector") then
-			local parentPart = obj.Parent and (obj.Parent:IsA("BasePart") and obj.Parent or obj.Parent:FindFirstChildWhichIsA("BasePart", true))
-			if parentPart and (parentPart.Position - hrp.Position).Magnitude < 16 then
-				pcall(function() fireclickdetector(obj) end)
-			end
-		end
-	end
-
-	if bestPrompt then
-		pcall(function()
-			if fireproximityprompt then
-				fireproximityprompt(bestPrompt)
-			else
-				bestPrompt:InputHoldBegin()
-				task.wait(0.05)
-				bestPrompt:InputHoldEnd()
-			end
-		end)
-		return true
-	end
-
-	return false
-end
-
-------------------------------------------------------------------
--- AUTO FAVORIT ITEM EVENT & FORGOTTEN BOSS
-------------------------------------------------------------------
-local FavoritedCache = {}
-
-local function CollectTargetTextFromInstance(inst)
-	local parts = {string.lower(inst.Name or "")}
-	for _, attrName in ipairs({"Rarity", "Tier", "Category", "Event", "ItemName", "FishName", "BossName", "Favorited", "Favorite", "Locked"}) do
-		local val = inst:GetAttribute(attrName)
-		if val ~= nil then
-			table.insert(parts, string.lower(tostring(val)))
-		end
-	end
-	for _, desc in ipairs(inst:GetDescendants()) do
-		if desc:IsA("StringValue") or desc:IsA("BoolValue") then
-			table.insert(parts, string.lower(desc.Name .. " " .. tostring(desc.Value)))
-		elseif desc:IsA("TextLabel") then
-			table.insert(parts, string.lower(desc.Text or ""))
-		end
-	end
-	return table.concat(parts, " ")
-end
-
-local function IsAlreadyFavorited(inst)
-	for _, attrName in ipairs({"Favorited", "Favorite", "IsFavorite", "Locked"}) do
-		if inst:GetAttribute(attrName) == true then
-			return true
-		end
-	end
-	for _, desc in ipairs(inst:GetDescendants()) do
-		if (desc:IsA("BoolValue") or desc:IsA("StringValue")) then
-			local n = string.lower(desc.Name)
-			if string.find(n, "fav") or string.find(n, "lock") then
-				if desc.Value == true or string.lower(tostring(desc.Value)) == "true" then
-					return true
+function AntiAFKModule:DisconnectIdledListeners()
+	pcall(function()
+		if getconnections then
+			for _, conn in ipairs(getconnections(LocalPlayer.Idled)) do
+				if conn.Disable then
+					conn:Disable()
+				elseif conn.Disconnect then
+					conn:Disconnect()
 				end
 			end
 		end
-	end
-	return FavoritedCache[inst] == true
+	end)
 end
 
-local function MatchesFavoriteTargets(textBlob)
-	local cfg = getgenv().MountRehatConfig
-	if cfg.AutoFavoriteEvent and type(cfg.EventFavoriteKeywords) == "table" then
-		for _, kw in ipairs(cfg.EventFavoriteKeywords) do
-			if kw ~= "" and string.find(textBlob, string.lower(tostring(kw)), 1, true) then
-				return true
-			end
-		end
-	end
-
-	if cfg.AutoFavoriteForgottenBoss and type(cfg.ForgottenBossKeywords) == "table" then
-		for _, kw in ipairs(cfg.ForgottenBossKeywords) do
-			if kw ~= "" and string.find(textBlob, string.lower(tostring(kw)), 1, true) then
-				return true
-			end
-		end
-	end
-
-	return false
-end
-
-local function FireFavoriteRemotesForItem(inst)
-	local fired = false
-	for _, obj in ipairs(ReplicatedStorage:GetDescendants()) do
-		if obj:IsA("RemoteEvent") or obj:IsA("RemoteFunction") then
-			local n = string.lower(obj.Name)
-			if string.find(n, "fav") or string.find(n, "favorit") or string.find(n, "lock") then
-				pcall(function()
-					if obj:IsA("RemoteEvent") then
-						obj:FireServer(inst, true)
-						obj:FireServer(inst.Name, true)
-						obj:FireServer(inst)
-						fired = true
-					elseif obj:IsA("RemoteFunction") then
-						obj:InvokeServer(inst, true)
-						obj:InvokeServer(inst.Name, true)
-						fired = true
-					end
-				end)
-			end
-		end
-	end
-	return fired
-end
-
-local function TryClickFavoriteOnGuiSlot(slot)
-	for _, obj in ipairs(slot:GetDescendants()) do
-		if obj:IsA("ImageButton") or obj:IsA("TextButton") then
-			local n = string.lower(obj.Name)
-			local t = obj:IsA("TextButton") and string.lower(obj.Text or "") or ""
-			if string.find(n, "fav") or string.find(n, "star") or string.find(n, "heart") or string.find(n, "lock") or string.find(t, "fav") then
-				if TriggerGuiButton(obj) then
-					return true
-				end
-			end
-		end
-	end
-	return false
-end
-
-local function RunAutoFavoriteScanOnce()
-	local cfg = getgenv().MountRehatConfig
-	if not cfg.AutoFavoriteEvent and not cfg.AutoFavoriteForgottenBoss then
+function AntiAFKModule:SendPulse()
+	if not self.Enabled then return end
+	if getgenv().MountRehatConfig and getgenv().MountRehatConfig.AntiAFK == false then
 		return
 	end
 
 	pcall(function()
-		local containers = {}
-		local backpack = LocalPlayer:FindFirstChild("Backpack")
-		if backpack then table.insert(containers, backpack) end
-		if LocalPlayer.Character then table.insert(containers, LocalPlayer.Character) end
+		VirtualUser:CaptureController()
+		local camCF = Workspace.CurrentCamera and Workspace.CurrentCamera.CFrame or CFrame.new()
+		VirtualUser:Button2Down(Vector2.new(0, 0), camCF)
+		task.wait(0.05)
+		VirtualUser:Button2Up(Vector2.new(0, 0), camCF)
+	end)
 
-		for _, root in ipairs(containers) do
-			for _, item in ipairs(root:GetChildren()) do
-				if item:IsA("Tool") and not IsAlreadyFavorited(item) then
-					local blob = CollectTargetTextFromInstance(item)
-					if MatchesFavoriteTargets(blob) then
-						FavoritedCache[item] = true
-						pcall(function() item:SetAttribute("Favorited", true) end)
-						pcall(function() item:SetAttribute("Favorite", true) end)
-						FireFavoriteRemotesForItem(item)
-					end
-				end
-			end
+	local char = LocalPlayer.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if hum then
+		pcall(function()
+			hum.Sit = false
+			hum.Jump = true
+			hum:ChangeState(Enum.HumanoidStateType.Jumping)
+		end)
+	end
+
+	local jumpBtn = FindJumpGuiButton()
+	if jumpBtn then
+		TriggerGuiButton(jumpBtn)
+	end
+
+	if VirtualInputManager then
+		pcall(function()
+			VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Space, false, game)
+			task.wait(0.06)
+			VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Space, false, game)
+		end)
+	end
+end
+
+function AntiAFKModule:SetEnabled(state)
+	self.Enabled = not not state
+	if getgenv().MountRehatConfig then
+		getgenv().MountRehatConfig.AntiAFK = self.Enabled
+	end
+	if self.Enabled then
+		self:DisconnectIdledListeners()
+		self:SendPulse()
+	end
+end
+
+function AntiAFKModule:Init()
+	if self._initialized then
+		self:SetEnabled(self.Enabled)
+		return
+	end
+	self._initialized = true
+	self:DisconnectIdledListeners()
+
+	LocalPlayer.Idled:Connect(function()
+		if self.Enabled then
+			self:SendPulse()
 		end
+	end)
 
-		local hubGui = PlayerGui:FindFirstChild("MountRehatHubGui")
-		for _, guiObj in ipairs(PlayerGui:GetDescendants()) do
-			if hubGui and guiObj:IsDescendantOf(hubGui) then continue end
-			if (guiObj:IsA("Frame") or guiObj:IsA("ImageButton") or guiObj:IsA("TextButton")) and guiObj.Visible and not IsAlreadyFavorited(guiObj) then
-				local blob = CollectTargetTextFromInstance(guiObj)
-				if MatchesFavoriteTargets(blob) then
-					if TryClickFavoriteOnGuiSlot(guiObj) then
-						FavoritedCache[guiObj] = true
-					end
-				end
+	getgenv().MountRehatAntiAFKToken = (getgenv().MountRehatAntiAFKToken or 0) + 1
+	local myToken = getgenv().MountRehatAntiAFKToken
+
+	task.spawn(function()
+		while getgenv().MountRehatAntiAFKToken == myToken do
+			task.wait(self.IntervalSec)
+			if getgenv().MountRehatAntiAFKToken == myToken and self.Enabled then
+				self:SendPulse()
 			end
 		end
 	end)
 end
 
-task.spawn(function()
-	while true do
-		local cfg = getgenv().MountRehatConfig
-		if cfg.AutoFavoriteEvent or cfg.AutoFavoriteForgottenBoss then
-			RunAutoFavoriteScanOnce()
-		end
-		task.wait(math.max(tonumber(cfg.FavoriteIntervalSec) or 1.5, 0.3))
-	end
-end)
+getgenv().MountRehatAntiAFKModule = AntiAFKModule
 
-------------------------------------------------------------------
--- AUTO JUAL IKAN (MAS MAS SANTUY: JUAL IKAN DI TAS -> JUAL SELURUH IKAN -> TERIMA)
-------------------------------------------------------------------
-local function RunSellDialogueSteps()
-	local didStep = false
-
-	local bagBtn = FindButtonByKeywords({"jual ikan di tas", "ikan di tas"}, true)
-	if bagBtn then
-		TriggerGuiButton(bagBtn)
-		didStep = true
-		task.wait(0.25)
-	end
-
-	local sellAllBtn = FindButtonByKeywords({"jual seluruh ikan", "seluruh ikan"}, true)
-	if sellAllBtn then
-		TriggerGuiButton(sellAllBtn)
-		didStep = true
-		task.wait(0.25)
-	end
-
-	local acceptBtn = FindButtonByKeywords({"terima"}, true)
-	if acceptBtn then
-		TriggerGuiButton(acceptBtn)
-		didStep = true
-		task.wait(0.2)
-	end
-
-	return didStep
+local function SendAntiAFKInputPulse()
+	AntiAFKModule:SendPulse()
 end
 
-local function TriggerSellFish()
+local function SetupAntiAFKSystem()
+	AntiAFKModule:SetEnabled(getgenv().MountRehatConfig and getgenv().MountRehatConfig.AntiAFK)
+	AntiAFKModule:Init()
+end
+
+SetupAntiAFKSystem()
+
+------------------------------------------------------------------
+-- HELPER TELEPORT & AUTO TELEPORT (ANTI MACET LAMA + ANTI TENGGELAM)
+------------------------------------------------------------------
+local function GetReadyCharacterParts()
+	local char = LocalPlayer.Character
+	if not char or not char.Parent then
+		return nil, nil, nil
+	end
+	local hrp = char:FindFirstChild("HumanoidRootPart")
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	if not hrp or not hrp.Parent or not hum or not hum.Parent then
+		return nil, nil, nil
+	end
+	if hum.Health <= 0 then
+		return nil, nil, nil
+	end
+	return char, hrp, hum
+end
+
+local function ReleaseSeatAndMount(char, hum)
 	pcall(function()
-		local char = LocalPlayer.Character
-		local hrp = char and char:FindFirstChild("HumanoidRootPart")
-		local prevCF = hrp and hrp.CFrame or nil
-		local didTp = false
-
-		if getgenv().MountRehatConfig.AutoTpToSell and typeof(getgenv().MountRehatConfig.SellNpcCFrame) == "CFrame" then
-			didTp = ForceTeleportCFrame(getgenv().MountRehatConfig.SellNpcCFrame, 5)
-			task.wait(0.2)
-		end
-
-		if not FindButtonByKeywords({"jual ikan di tas", "jual seluruh ikan", "terima"}, true) then
-			TriggerNearestSellPrompt()
-			task.wait(0.3)
-		end
-
-		for _ = 1, 4 do
-			local progressed = RunSellDialogueSteps()
-			if not progressed and not FindButtonByKeywords({"jual ikan di tas", "jual seluruh ikan", "terima"}, true) then
-				break
+		if hum then
+			hum.Sit = false
+			hum.PlatformStand = false
+			if hum.SeatPart then
+				hum.SeatPart = nil
 			end
-			task.wait(0.15)
-		end
-
-		if not didTp and getgenv().MountRehatConfig.FastSellNoTp then
-			local mancing = ReplicatedStorage:FindFirstChild("Remote") and ReplicatedStorage.Remote:FindFirstChild("Mancing")
-			local jualSemua = mancing and mancing:FindFirstChild("JualSemua")
-			if jualSemua then
-				pcall(function() jualSemua:InvokeServer() end)
+			local state = hum:GetState()
+			if state == Enum.HumanoidStateType.Seated or state == Enum.HumanoidStateType.PlatformStand then
+				hum:ChangeState(Enum.HumanoidStateType.GettingUp)
 			end
 		end
 
-		if didTp and prevCF and hrp and hrp.Parent then
-			ForceTeleportCFrame(prevCF, 5)
+		if char then
+			for _, desc in ipairs(char:GetDescendants()) do
+				if desc:IsA("WeldConstraint") or desc:IsA("ManualWeld") or desc:IsA("Weld") or desc:IsA("Motor6D") then
+					local part0 = desc.Part0
+					local part1 = desc.Part1
+					local isExternalWeld = (part0 and not part0:IsDescendantOf(char)) or (part1 and not part1:IsDescendantOf(char))
+					if isExternalWeld then
+						desc.Enabled = false
+					end
+				elseif desc:IsA("Seat") or desc:IsA("VehicleSeat") then
+					if desc.Occupant and desc.Occupant.Parent == char then
+						desc:Sit(nil)
+					end
+				elseif desc:IsA("BodyVelocity") or desc:IsA("BodyPosition") or desc:IsA("BodyGyro") or desc:IsA("LinearVelocity") or desc:IsA("VectorForce") or desc:IsA("AlignPosition") then
+					desc:Destroy()
+				end
+			end
 		end
 	end)
 end
 
-task.spawn(function()
-	local lastSell = tick()
-	while true do
-		task.wait(0.5)
-		if getgenv().MountRehatConfig.AutoSell then
-			local intervalSec = math.max((tonumber(getgenv().MountRehatConfig.SellIntervalMin) or 3) * 60, 5)
-			if (tick() - lastSell) >= intervalSec then
-				TriggerSellFish()
-				lastSell = tick()
+local function IsCharacterInWater(char, hum)
+	if not char or not hum then return false end
+	local ok, state = pcall(function() return hum:GetState() end)
+	if ok and state == Enum.HumanoidStateType.Swimming then
+		return true
+	end
+	local hrp = char:FindFirstChild("HumanoidRootPart")
+	if hrp then
+		local terrain = Workspace:FindFirstChildOfClass("Terrain")
+		if terrain then
+			local okRegion, materials = pcall(function()
+				local minP = hrp.Position - Vector3.new(1.5, 2.5, 1.5)
+				local maxP = hrp.Position + Vector3.new(1.5, 1.5, 1.5)
+				local region = Region3.new(minP, maxP):ExpandToGrid(4)
+				return terrain:ReadVoxels(region, 4)
+			end)
+			if okRegion and materials then
+				local size = materials.Size
+				for x = 1, size.X do
+					for y = 1, size.Y do
+						for z = 1, size.Z do
+							if materials[x][y][z] == Enum.Material.Water then
+								return true
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+	return false
+end
+
+local function ZeroCharacterVelocity(char)
+	if not char then return end
+	pcall(function()
+		for _, part in ipairs(char:GetDescendants()) do
+			if part:IsA("BasePart") then
+				part.AssemblyLinearVelocity = Vector3.zero
+				part.AssemblyAngularVelocity = Vector3.zero
+			end
+		end
+	end)
+end
+
+local function ApplyCharacterCFrameSafe(cf)
+	local char, hrp, hum = GetReadyCharacterParts()
+	if not char or not hrp or not hum then return false end
+
+	local ok = pcall(function()
+		ReleaseSeatAndMount(char, hum)
+
+		local state = hum:GetState()
+		if IsCharacterInWater(char, hum) or state == Enum.HumanoidStateType.Swimming or state == Enum.HumanoidStateType.Seated then
+			hum:ChangeState(Enum.HumanoidStateType.GettingUp)
+		else
+			hum:ChangeState(Enum.HumanoidStateType.Running)
+		end
+
+		ZeroCharacterVelocity(char)
+		hrp.Anchored = false
+
+		if char.PrimaryPart then
+			char:PivotTo(cf)
+		else
+			hrp.CFrame = cf
+		end
+		hrp.CFrame = cf
+		ZeroCharacterVelocity(char)
+	end)
+
+	return ok
+end
+
+local function ForceTeleportCFrame(targetCF, retries)
+	retries = retries or 8
+	local dest = targetCF + Vector3.new(0, 3.0, 0)
+	IsTeleportingNow = true
+	TeleportSettleUntil = tick() + 1.0
+
+	local success = false
+	for attempt = 1, retries do
+		local char, hrp, hum = GetReadyCharacterParts()
+		if char and hrp and hum then
+			pcall(function()
+				if LocalPlayer.RequestStreamAroundAsync then
+					LocalPlayer:RequestStreamAroundAsync(dest.Position, 16)
+				end
+			end)
+
+			ApplyCharacterCFrameSafe(dest)
+			task.wait(0.12)
+
+			char, hrp, hum = GetReadyCharacterParts()
+			if hrp and (hrp.Position - dest.Position).Magnitude < 12 then
+				ZeroCharacterVelocity(char)
+				task.wait(0.2)
+
+				char, hrp, hum = GetReadyCharacterParts()
+				if hrp and (hrp.Position - dest.Position).Magnitude < 14 then
+					TeleportSettleUntil = tick() + 0.65
+					success = true
+					break
+				end
+			end
+
+			if attempt >= 3 then
+				task.wait(0.2)
 			end
 		else
-			lastSell = tick()
+			task.wait(0.25)
 		end
 	end
-end)
 
-------------------------------------------------------------------
--- AUTO EXCHANGE ALL FISH TO CORE
-------------------------------------------------------------------
-local function FireExchangeRemotesIfAny()
-	local invoked = false
-	for _, obj in ipairs(ReplicatedStorage:GetDescendants()) do
-		if obj:IsA("RemoteEvent") or obj:IsA("RemoteFunction") then
-			local n = string.lower(obj.Name)
-			if (string.find(n, "exchange") and string.find(n, "fish"))
-				or (string.find(n, "tukar") and string.find(n, "fish"))
-				or n == "exchangeallfish"
-				or n == "tukarsemuaikan" then
-				pcall(function()
-					if obj:IsA("RemoteEvent") then
-						obj:FireServer()
-						invoked = true
-					elseif obj:IsA("RemoteFunction") then
-						obj:InvokeServer()
-						invoked = true
-					end
+	IsTeleportingNow = false
+	return success
+end
+
+local function TeleportToSpotByName(spotName)
+	for _, entry in ipairs(PulauTerpencilSpots) do
+		if entry[1] == spotName and typeof(entry[2]) == "CFrame" then
+			return ForceTeleportCFrame(entry[2], 8)
+		end
+	end
+	return false
+end
+
+-- Loop Auto TP tahan lama + otomatis angkat karakter jika turun/terbenam di air
+if getgenv().MountRehatAutoTpLoopRunning then
+	getgenv().MountRehatAutoTpToken = (getgenv().MountRehatAutoTpToken or 0) + 1
+end
+getgenv().MountRehatAutoTpLoopRunning = true
+local myAutoTpToken = (getgenv().MountRehatAutoTpToken or 0) + 1
+getgenv().MountRehatAutoTpToken = myAutoTpToken
+
+task.spawn(function()
+	local lastTpTime = os.clock()
+	local isTeleporting = false
+
+	while getgenv().MountRehatAutoTpToken == myAutoTpToken do
+		task.wait(0.5)
+		local okTick = pcall(function()
+			local cfg = getgenv().MountRehatConfig
+			if not cfg then return end
+
+			if not cfg.AutoTp1Min then
+				lastTpTime = os.clock()
+				return
+			end
+
+			if isTeleporting then
+				return
+			end
+
+			local char, hrp, hum = GetReadyCharacterParts()
+			if not char or not hrp or not hum then
+				return
+			end
+
+			local intervalSec = math.max(tonumber(cfg.AutoTpIntervalSec) or 60, 5)
+			local now = os.clock()
+			local dueByTimer = (now - lastTpTime) >= intervalSec
+			local stuckInWater = IsCharacterInWater(char, hum)
+
+			if dueByTimer or stuckInWater then
+				isTeleporting = true
+				lastTpTime = os.clock()
+				task.spawn(function()
+					pcall(function()
+						TeleportToSpotByName(cfg.SelectedTpName)
+					end)
+					lastTpTime = os.clock()
+					isTeleporting = false
 				end)
 			end
-		end
-	end
-	return invoked
-end
+		end)
 
-local function TriggerExchangeAllFishToCore()
-	pcall(function()
-		local char = LocalPlayer.Character
-		local hrp = char and char:FindFirstChild("HumanoidRootPart")
-		local prevCF = hrp and hrp.CFrame or nil
-		local didTp = false
-
-		if getgenv().MountRehatConfig.AutoTpToCoreExchange and typeof(getgenv().MountRehatConfig.CoreExchangeCFrame) == "CFrame" then
-			didTp = ForceTeleportCFrame(getgenv().MountRehatConfig.CoreExchangeCFrame, 5)
-			task.wait(0.25)
-		end
-
-		local confirmBtn = FindButtonByKeywords({"exchange"}, true)
-		if confirmBtn then
-			TriggerGuiButton(confirmBtn)
-			task.wait(0.25)
-		else
-			local exchangeAllFishBtn = FindButtonByKeywords({"exchange all fish", "tukar semua ikan", "all fish"}, true)
-			if exchangeAllFishBtn then
-				TriggerGuiButton(exchangeAllFishBtn)
-				task.wait(0.35)
-
-				local modalConfirmBtn = FindButtonByKeywords({"exchange"}, true)
-				if modalConfirmBtn and modalConfirmBtn ~= exchangeAllFishBtn then
-					TriggerGuiButton(modalConfirmBtn)
-					task.wait(0.25)
-				end
-			else
-				FireExchangeRemotesIfAny()
-			end
-		end
-
-		if didTp and prevCF and hrp and hrp.Parent then
-			ForceTeleportCFrame(prevCF, 5)
-		end
-	end)
-end
-
-task.spawn(function()
-	local lastExchange = tick()
-	while true do
-		task.wait(0.5)
-		if getgenv().MountRehatConfig.AutoExchangeFishToCore then
-			local intervalSec = math.max((tonumber(getgenv().MountRehatConfig.ExchangeFishIntervalMin) or 3) * 60, 5)
-			if (tick() - lastExchange) >= intervalSec then
-				TriggerExchangeAllFishToCore()
-				lastExchange = tick()
-			end
-		else
-			lastExchange = tick()
+		if not okTick then
+			isTeleporting = false
+			task.wait(0.5)
 		end
 	end
 end)
 
-local function ScanRemotesAndButtons()
-	print("========== [MOUNT REHAT SCANNER] ==========")
-	for _, obj in ipairs(ReplicatedStorage:GetDescendants()) do
-		if obj:IsA("RemoteEvent") or obj:IsA("RemoteFunction") then
-			local l = string.lower(obj.Name)
-			if string.find(l, "sell") or string.find(l, "jual") or string.find(l, "core") or string.find(l, "exchange") or string.find(l, "fav") then
-				print("[Remote]", obj:GetFullName(), "(" .. obj.ClassName .. ")")
+------------------------------------------------------------------
+-- ANTI-LAG EXTREME SMOOTH (AMAN UNTUK TANAH, AIR & MANCING)
+------------------------------------------------------------------
+local ProtectedKeywords = {
+	"terrain", "ground", "floor", "land", "island", "dirt", "grass", "sand", "rock", "stone",
+	"water", "pond", "kolam", "lake", "river", "spot", "fish", "fishing", "rod", "pancing",
+	"npc", "shop", "store", "exchange", "bench", "portal", "spawn", "basecamp", "patung", "statue"
+}
+
+local function IsProtectedWorldObject(inst)
+	if not inst then return true end
+	if inst == Workspace.Terrain or inst:IsA("Terrain") then
+		return true
+	end
+
+	local char = LocalPlayer.Character
+	if char and (inst == char or inst:IsDescendantOf(char)) then
+		return true
+	end
+
+	local cur = inst
+	for _ = 1, 5 do
+		if not cur or cur == Workspace then break end
+		local lowerName = string.lower(cur.Name)
+		for _, kw in ipairs(ProtectedKeywords) do
+			if string.find(lowerName, kw, 1, true) then
+				return true
 			end
 		end
+		cur = cur.Parent
 	end
-	local hubGui = PlayerGui:FindFirstChild("MountRehatHubGui")
-	for _, ui in ipairs(PlayerGui:GetDescendants()) do
-		if (ui:IsA("TextButton") or ui:IsA("ImageButton")) and not (hubGui and ui:IsDescendantOf(hubGui)) then
-			local txt = ui:IsA("TextButton") and ui.Text or ""
-			print("[UI Button]", ui:GetFullName(), "Text:", txt)
-		end
-	end
-	print("==========================================")
+
+	return false
 end
 
-------------------------------------------------------------------
--- ANTI-LAG EXTREME: HIDE ALL PLAYERS, PETS, MOUNTS & CAUGHT FISH
-------------------------------------------------------------------
-local function MakeInstanceInvisible(root)
+local function MakeInstanceInvisible(root, keepCollision)
 	if not root then return end
 	pcall(function()
-		if root:IsA("BasePart") then
-			root.LocalTransparencyModifier = 1
-			root.Transparency = 1
-			root.CanCollide = false
-			root.CastShadow = false
-		elseif root:IsA("Decal") or root:IsA("Texture") then
-			root.Transparency = 1
-		elseif root:IsA("ParticleEmitter") or root:IsA("Trail") or root:IsA("Beam") or root:IsA("Fire") or root:IsA("Smoke") or root:IsA("Sparkles") then
-			root.Enabled = false
-		elseif root:IsA("BillboardGui") or root:IsA("SurfaceGui") then
-			root.Enabled = false
-		end
-
-		for _, obj in ipairs(root:GetDescendants()) do
+		local function applyToSingle(obj)
 			if obj:IsA("BasePart") then
 				obj.LocalTransparencyModifier = 1
-				obj.Transparency = 1
-				obj.CanCollide = false
+				if not keepCollision then
+					obj.CanCollide = false
+				end
 				obj.CastShadow = false
-			elseif obj:IsA("Decal") or obj:IsA("Texture") then
-				obj.Transparency = 1
 			elseif obj:IsA("ParticleEmitter") or obj:IsA("Trail") or obj:IsA("Beam") or obj:IsA("Fire") or obj:IsA("Smoke") or obj:IsA("Sparkles") then
 				obj.Enabled = false
 			elseif obj:IsA("BillboardGui") or obj:IsA("SurfaceGui") then
 				obj.Enabled = false
 			end
 		end
+
+		applyToSingle(root)
+		for _, obj in ipairs(root:GetDescendants()) do
+			applyToSingle(obj)
+		end
 	end)
+end
+
+local function IsFishingTool(tool)
+	if not tool or not tool:IsA("Tool") then return false end
+	local n = string.lower(tool.Name)
+	return string.find(n, "rod", 1, true)
+		or string.find(n, "pancing", 1, true)
+		or string.find(n, "bamboo", 1, true)
+		or string.find(n, "withering", 1, true)
+		or tool:FindFirstChild("Mechanics") ~= nil
 end
 
 local function IsPetOrCaughtFishName(nameStr)
 	local n = string.lower(tostring(nameStr or ""))
-	if string.find(n, "rod") or string.find(n, "pancing") or string.find(n, "bamboo") or string.find(n, "withering") or string.find(n, "boot") or string.find(n, "boombox") then
+	if string.find(n, "rod", 1, true)
+		or string.find(n, "pancing", 1, true)
+		or string.find(n, "bamboo", 1, true)
+		or string.find(n, "withering", 1, true)
+		or string.find(n, "boot", 1, true)
+		or string.find(n, "boombox", 1, true) then
 		return false
 	end
-	return string.find(n, "pet")
-		or string.find(n, "mount")
-		or string.find(n, "dragon")
-		or string.find(n, "naga")
-		or string.find(n, "fox")
-		or string.find(n, "kitsune")
-		or string.find(n, "companion")
-		or string.find(n, "follower")
-		or string.find(n, "fish")
-		or string.find(n, "ikan")
-		or string.find(n, "caught")
-		or string.find(n, "catch")
-		or string.find(n, "bobber")
-		or string.find(n, "float")
-		or string.find(n, "crocodile")
-		or string.find(n, "obake")
-		or string.find(n, "astralune")
-		or string.find(n, "boss")
+	return string.find(n, "pet", 1, true)
+		or string.find(n, "mount", 1, true)
+		or string.find(n, "dragon", 1, true)
+		or string.find(n, "naga", 1, true)
+		or string.find(n, "fox", 1, true)
+		or string.find(n, "kitsune", 1, true)
+		or string.find(n, "companion", 1, true)
+		or string.find(n, "follower", 1, true)
+		or string.find(n, "fish", 1, true)
+		or string.find(n, "ikan", 1, true)
+		or string.find(n, "caught", 1, true)
+		or string.find(n, "catch", 1, true)
+		or string.find(n, "bobber", 1, true)
+		or string.find(n, "float", 1, true)
+		or string.find(n, "crocodile", 1, true)
+		or string.find(n, "obake", 1, true)
+		or string.find(n, "astralune", 1, true)
+		or string.find(n, "boss", 1, true)
 end
 
 local function HideSinglePlayerCharacter(plr)
 	if not plr or plr == LocalPlayer then return end
 	local char = plr.Character
 	if not char then return end
-	MakeInstanceInvisible(char)
+	MakeInstanceInvisible(char, false)
 end
 
 local function HidePetsAndFishForAllPlayers()
@@ -957,30 +962,34 @@ local function HidePetsAndFishForAllPlayers()
 		if char then
 			for _, child in ipairs(char:GetChildren()) do
 				if child:IsA("Tool") then
-					if IsPetOrCaughtFishName(child.Name) then
-						MakeInstanceInvisible(child)
+					if not IsFishingTool(child) and IsPetOrCaughtFishName(child.Name) then
+						MakeInstanceInvisible(child, false)
 					end
 				elseif child:IsA("Model") or child:IsA("Folder") then
 					if IsPetOrCaughtFishName(child.Name) or child:FindFirstChildWhichIsA("Humanoid") then
-						MakeInstanceInvisible(child)
+						MakeInstanceInvisible(child, false)
 					end
 				elseif child:IsA("Accessory") and IsPetOrCaughtFishName(child.Name) then
-					MakeInstanceInvisible(child)
+					MakeInstanceInvisible(child, false)
 				end
 			end
 		end
 	end
 
 	for _, obj in ipairs(Workspace:GetChildren()) do
-		local n = string.lower(obj.Name)
-		if obj:IsA("Folder") or obj:IsA("Model") then
-			if string.find(n, "pet") or string.find(n, "mount") or string.find(n, "follower") or string.find(n, "caught") or string.find(n, "catch") or string.find(n, "fishvisual") or string.find(n, "drop") then
-				if not string.find(n, "pond") and not string.find(n, "kolam") and not string.find(n, "npc") and not string.find(n, "shop") and not string.find(n, "exchange") then
-					MakeInstanceInvisible(obj)
-				end
-			elseif obj:IsA("Model") and not Players:GetPlayerFromCharacter(obj) and IsPetOrCaughtFishName(obj.Name) then
-				if not string.find(n, "pond") and not string.find(n, "kolam") and not string.find(n, "npc") and not string.find(n, "statue") and not string.find(n, "patung") then
-					MakeInstanceInvisible(obj)
+		if not IsProtectedWorldObject(obj) then
+			local n = string.lower(obj.Name)
+			if obj:IsA("Folder") or obj:IsA("Model") then
+				if string.find(n, "pet", 1, true)
+					or string.find(n, "mount", 1, true)
+					or string.find(n, "follower", 1, true)
+					or string.find(n, "caught", 1, true)
+					or string.find(n, "catch", 1, true)
+					or string.find(n, "fishvisual", 1, true)
+					or string.find(n, "drop", 1, true) then
+					MakeInstanceInvisible(obj, false)
+				elseif obj:IsA("Model") and not Players:GetPlayerFromCharacter(obj) and IsPetOrCaughtFishName(obj.Name) then
+					MakeInstanceInvisible(obj, false)
 				end
 			end
 		end
@@ -1007,7 +1016,7 @@ local function HookPlayerVisibilityListeners()
 	local function attachCharacterWatch(plr)
 		plr.CharacterAdded:Connect(function()
 			if getgenv().MountRehatConfig.ExtremePotatoMode then
-				task.wait(0.05)
+				task.wait(0.08)
 				if plr ~= LocalPlayer and getgenv().MountRehatConfig.HideOtherPlayers then
 					HideSinglePlayerCharacter(plr)
 				end
@@ -1035,7 +1044,7 @@ local function HookPlayerVisibilityListeners()
 	Players.PlayerAdded:Connect(function(plr)
 		attachCharacterWatch(plr)
 		if getgenv().MountRehatConfig.ExtremePotatoMode then
-			task.wait(0.1)
+			task.wait(0.15)
 			if plr ~= LocalPlayer and getgenv().MountRehatConfig.HideOtherPlayers then
 				HideSinglePlayerCharacter(plr)
 			end
@@ -1052,53 +1061,77 @@ task.spawn(function()
 	while true do
 		if getgenv().MountRehatConfig.ExtremePotatoMode and (getgenv().MountRehatConfig.HideOtherPlayers or getgenv().MountRehatConfig.HideAllPetsAndFish) then
 			HideAllOtherPlayersNow()
-			task.wait(0.45)
+			task.wait(0.6)
 		else
-			task.wait(0.5)
+			task.wait(0.75)
 		end
 	end
 end)
 
-local function ActivateExtremePotatoMode()
+local PotatoScanRunning = false
+
+local function ActivateExtremePotatoMode(saveNow)
 	getgenv().MountRehatConfig.ExtremePotatoMode = true
 	pcall(function()
 		Lighting.GlobalShadows = false
-		Lighting.FogEnd = 100
+		Lighting.FogEnd = 100000
 		Lighting.FogStart = 0
 		Lighting.Brightness = 2
-		settings().Rendering.QualityLevel = Enum.QualityLevel.Level01
-		LocalPlayer.CameraMaxZoomDistance = 30
-		LocalPlayer.CameraMinZoomDistance = 5
+		pcall(function()
+			settings().Rendering.QualityLevel = Enum.QualityLevel.Level01
+		end)
+		LocalPlayer.CameraMaxZoomDistance = 45
+		LocalPlayer.CameraMinZoomDistance = 4
 
 		for _, v in ipairs(Lighting:GetChildren()) do
-			if v:IsA("PostEffect") or v:IsA("Sky") or v:IsA("Atmosphere") then
-				v:Destroy()
+			if v:IsA("PostEffect") or v:IsA("Atmosphere") then
+				v.Enabled = false
 			end
-		end
-
-		for _, v in ipairs(Workspace:GetDescendants()) do
-			pcall(function()
-				if v:IsA("ParticleEmitter") or v:IsA("Trail") or v:IsA("Beam") or v:IsA("Fire") or v:IsA("Smoke") or v:IsA("Sparkles") or v:IsA("Decal") or v:IsA("Texture") then
-					v:Destroy()
-				elseif v:IsA("BasePart") then
-					v.Material = Enum.Material.SmoothPlastic
-					v.Reflectance = 0
-					v.CastShadow = false
-				end
-			end)
 		end
 
 		local terrain = Workspace:FindFirstChildOfClass("Terrain")
 		if terrain then
 			terrain.WaterWaveSize = 0
 			terrain.WaterWaveSpeed = 0
-			terrain.WaterTransparency = 1
 			terrain.WaterReflectance = 0
+			terrain.WaterTransparency = 0.25
 			pcall(function() sethiddenproperty(terrain, "Decoration", false) end)
 		end
 	end)
 
+	if not PotatoScanRunning then
+		PotatoScanRunning = true
+		task.spawn(function()
+			local descendants = Workspace:GetDescendants()
+			local chunkSize = 250
+			for i = 1, #descendants, chunkSize do
+				if not getgenv().MountRehatConfig.ExtremePotatoMode then break end
+				local limit = math.min(i + chunkSize - 1, #descendants)
+				for j = i, limit do
+					local v = descendants[j]
+					if v and v.Parent and not IsProtectedWorldObject(v) then
+						pcall(function()
+							if v:IsA("ParticleEmitter") or v:IsA("Trail") or v:IsA("Beam") or v:IsA("Fire") or v:IsA("Smoke") or v:IsA("Sparkles") then
+								v.Enabled = false
+							elseif v:IsA("BasePart") then
+								v.Material = Enum.Material.SmoothPlastic
+								v.Reflectance = 0
+								v.CastShadow = false
+							end
+						end)
+					end
+				end
+				task.wait()
+			end
+			PotatoScanRunning = false
+		end)
+	end
+
 	HideAllOtherPlayersNow()
+
+	if saveNow then
+		SaveAllFeaturesNow()
+	end
 end
 
 ------------------------------------------------------------------
@@ -1154,8 +1187,8 @@ local function MakeDraggable(guiObject, handleObject)
 	end)
 
 	handleObject.InputChanged:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
-			dragInput = input
+		if input == dragInput and dragging then
+			update(input)
 		end
 	end)
 
@@ -1363,7 +1396,7 @@ local function CreateTab(name)
 	page.Size = UDim2.new(1, 0, 1, 0)
 	page.BackgroundTransparency = 1
 	page.Visible = false
-	page.CanvasSize = UDim2.new(0, 0, 4.2, 0)
+	page.CanvasSize = UDim2.new(0, 0, 2.2, 0)
 	page.ScrollBarThickness = 3
 	page.ZIndex = 12
 
@@ -1481,10 +1514,9 @@ local function AddInput(parent, placeholder, defaultVal, onChange, syncGetter)
 end
 
 ------------------------------------------------------------------
--- TAB TELEPORT, SELL & FAV, PLAYER, PERFORMA
+-- TAB TELEPORT, PLAYER & PERFORMA
 ------------------------------------------------------------------
 local TpTab = CreateTab("Teleport")
-local SellFavTab = CreateTab("Sell & Fav")
 local PlayerTab = CreateTab("Player")
 local PerfTab = CreateTab("Performa")
 
@@ -1536,13 +1568,14 @@ AddInput(TpTab, "Jeda Auto TP (detik, default 60 = 1 menit)", getgenv().MountReh
 	if n then getgenv().MountRehatConfig.AutoTpIntervalSec = math.max(n, 5) end
 end, function() return getgenv().MountRehatConfig.AutoTpIntervalSec end)
 
-AddToggle(TpTab, "Auto TP 1 Menit ke Target", getgenv().MountRehatConfig.AutoTp1Min, function(v)
+AddToggle(TpTab, "Auto TP Tiap 1 Menit ke Target", getgenv().MountRehatConfig.AutoTp1Min, function(v)
 	getgenv().MountRehatConfig.AutoTp1Min = v
+	if v then
+		pcall(function()
+			TeleportToSpotByName(getgenv().MountRehatConfig.SelectedTpName)
+		end)
+	end
 end, function() return getgenv().MountRehatConfig.AutoTp1Min end)
-
-AddToggle(TpTab, "Auto TP ke Jual Ikan saat Sell", getgenv().MountRehatConfig.AutoTpToSell, function(v)
-	getgenv().MountRehatConfig.AutoTpToSell = v
-end, function() return getgenv().MountRehatConfig.AutoTpToSell end)
 
 for _, spot in ipairs(PulauTerpencilSpots) do
 	local tpBtn = Instance.new("TextButton")
@@ -1560,146 +1593,48 @@ for _, spot in ipairs(PulauTerpencilSpots) do
 	tbc.Parent = tpBtn
 
 	tpBtn.MouseButton1Click:Connect(function()
-		local ok = ForceTeleportCFrame(spot[2], 5)
+		local ok = ForceTeleportCFrame(spot[2], 8)
 		tpBtn.Text = ok and (" ✅ Sampai: " .. spot[1]) or (" ❌ Gagal TP: " .. spot[1])
 		task.wait(1)
 		tpBtn.Text = " 🚀 TP: " .. spot[1]
 	end)
 end
 
-AddToggle(SellFavTab, "Auto Favorit Semua Item Event", getgenv().MountRehatConfig.AutoFavoriteEvent, function(v)
-	getgenv().MountRehatConfig.AutoFavoriteEvent = v
-	if v then RunAutoFavoriteScanOnce() end
-end, function() return getgenv().MountRehatConfig.AutoFavoriteEvent end)
-
-AddToggle(SellFavTab, "Auto Favorit Forgotten Boss", getgenv().MountRehatConfig.AutoFavoriteForgottenBoss, function(v)
-	getgenv().MountRehatConfig.AutoFavoriteForgottenBoss = v
-	if v then RunAutoFavoriteScanOnce() end
-end, function() return getgenv().MountRehatConfig.AutoFavoriteForgottenBoss end)
-
-AddInput(SellFavTab, "Keyword Event (pisah koma)", table.concat(getgenv().MountRehatConfig.EventFavoriteKeywords, ", "), function(txt)
-	local list = {}
-	for part in string.gmatch(tostring(txt or ""), "[^,]+") do
-		local cleaned = string.match(part, "^%s*(.-)%s*$")
-		if cleaned and cleaned ~= "" then
-			table.insert(list, cleaned)
-		end
+AddToggle(PlayerTab, "Auto Tap (10 Detik)", getgenv().MountRehatConfig.AutoTapFishing, function(v)
+	getgenv().MountRehatConfig.AutoTapFishing = v
+	if v then
+		LastAutoTapTime = tick() - GetAutoTapIntervalSec()
+		TryAutoTapFishingOnce(true)
 	end
-	if #list > 0 then
-		getgenv().MountRehatConfig.EventFavoriteKeywords = list
-	end
-end, function() return table.concat(getgenv().MountRehatConfig.EventFavoriteKeywords, ", ") end)
+end, function() return getgenv().MountRehatConfig.AutoTapFishing end)
 
-AddInput(SellFavTab, "Keyword Forgotten Boss (pisah koma)", table.concat(getgenv().MountRehatConfig.ForgottenBossKeywords, ", "), function(txt)
-	local list = {}
-	for part in string.gmatch(tostring(txt or ""), "[^,]+") do
-		local cleaned = string.match(part, "^%s*(.-)%s*$")
-		if cleaned and cleaned ~= "" then
-			table.insert(list, cleaned)
-		end
-	end
-	if #list > 0 then
-		getgenv().MountRehatConfig.ForgottenBossKeywords = list
-	end
-end, function() return table.concat(getgenv().MountRehatConfig.ForgottenBossKeywords, ", ") end)
-
-local FavNowBtn = Instance.new("TextButton")
-FavNowBtn.Parent = SellFavTab
-FavNowBtn.Size = UDim2.new(1, -5, 0, 34)
-FavNowBtn.BackgroundColor3 = Color3.fromRGB(80, 255, 200)
-FavNowBtn.Text = "⭐ Favoritkan Target Event & Forgotten Boss Sekarang"
-FavNowBtn.TextColor3 = Color3.fromRGB(12, 16, 26)
-FavNowBtn.Font = Enum.Font.GothamBold
-FavNowBtn.TextSize = 11
-FavNowBtn.ZIndex = 13
-local fnbc = Instance.new("UICorner")
-fnbc.CornerRadius = UDim.new(0, 6)
-fnbc.Parent = FavNowBtn
-FavNowBtn.MouseButton1Click:Connect(function()
-	RunAutoFavoriteScanOnce()
-	FavNowBtn.Text = "✅ Scan Favorit Selesai!"
-	task.wait(1)
-	FavNowBtn.Text = "⭐ Favoritkan Target Event & Forgotten Boss Sekarang"
-end)
-
-AddToggle(SellFavTab, "Auto Jual Ikan (Timer)", getgenv().MountRehatConfig.AutoSell, function(v)
-	getgenv().MountRehatConfig.AutoSell = v
-end, function() return getgenv().MountRehatConfig.AutoSell end)
-
-AddInput(SellFavTab, "Jeda Auto Jual Ikan (Menit, cth: 3)", getgenv().MountRehatConfig.SellIntervalMin, function(txt)
+AddInput(PlayerTab, "Jeda Auto Click (detik, default 10)", getgenv().MountRehatConfig.AutoTapIntervalSec, function(txt)
 	local n = tonumber(txt)
-	if n then getgenv().MountRehatConfig.SellIntervalMin = math.max(n, 0.1) end
-end, function() return getgenv().MountRehatConfig.SellIntervalMin end)
+	if n then
+		getgenv().MountRehatConfig.AutoTapIntervalSec = math.clamp(n, 1, 3600)
+	end
+end, function() return getgenv().MountRehatConfig.AutoTapIntervalSec end)
 
-AddToggle(SellFavTab, "Auto Exchange All Fish ke Core", getgenv().MountRehatConfig.AutoExchangeFishToCore, function(v)
-	getgenv().MountRehatConfig.AutoExchangeFishToCore = v
-end, function() return getgenv().MountRehatConfig.AutoExchangeFishToCore end)
-
-AddToggle(SellFavTab, "TP ke Core Exchange saat Exchange", getgenv().MountRehatConfig.AutoTpToCoreExchange, function(v)
-	getgenv().MountRehatConfig.AutoTpToCoreExchange = v
-end, function() return getgenv().MountRehatConfig.AutoTpToCoreExchange end)
-
-AddInput(SellFavTab, "Jeda Auto Exchange Fish (Menit, cth: 3)", getgenv().MountRehatConfig.ExchangeFishIntervalMin, function(txt)
+AddInput(PlayerTab, "Posisi X Tombol TAP (0.05-0.98, def 0.865)", getgenv().MountRehatConfig.TapRatioX, function(txt)
 	local n = tonumber(txt)
-	if n then getgenv().MountRehatConfig.ExchangeFishIntervalMin = math.max(n, 0.1) end
-end, function() return getgenv().MountRehatConfig.ExchangeFishIntervalMin end)
+	if n then
+		getgenv().MountRehatConfig.TapRatioX = math.clamp(n, 0.05, 0.98)
+	end
+end, function() return getgenv().MountRehatConfig.TapRatioX end)
 
-local ExchangeFishNowBtn = Instance.new("TextButton")
-ExchangeFishNowBtn.Parent = SellFavTab
-ExchangeFishNowBtn.Size = UDim2.new(1, -5, 0, 34)
-ExchangeFishNowBtn.BackgroundColor3 = Color3.fromRGB(80, 255, 200)
-ExchangeFishNowBtn.Text = "🔄 Exchange All Fish ke Core Sekarang"
-ExchangeFishNowBtn.TextColor3 = Color3.fromRGB(12, 16, 26)
-ExchangeFishNowBtn.Font = Enum.Font.GothamBold
-ExchangeFishNowBtn.TextSize = 11
-ExchangeFishNowBtn.ZIndex = 13
-local efbc = Instance.new("UICorner")
-efbc.CornerRadius = UDim.new(0, 6)
-efbc.Parent = ExchangeFishNowBtn
-ExchangeFishNowBtn.MouseButton1Click:Connect(function()
-	TriggerExchangeAllFishToCore()
-	ExchangeFishNowBtn.Text = "✅ Exchange All Fish Dijalankan!"
-	task.wait(1)
-	ExchangeFishNowBtn.Text = "🔄 Exchange All Fish ke Core Sekarang"
-end)
+AddInput(PlayerTab, "Posisi Y Tombol TAP (0.05-0.95, def 0.625)", getgenv().MountRehatConfig.TapRatioY, function(txt)
+	local n = tonumber(txt)
+	if n then
+		getgenv().MountRehatConfig.TapRatioY = math.clamp(n, 0.05, 0.95)
+	end
+end, function() return getgenv().MountRehatConfig.TapRatioY end)
 
-local SellNowBtn = Instance.new("TextButton")
-SellNowBtn.Parent = SellFavTab
-SellNowBtn.Size = UDim2.new(1, -5, 0, 34)
-SellNowBtn.BackgroundColor3 = Color3.fromRGB(80, 150, 255)
-SellNowBtn.Text = "💰 Jual Semua Ikan Sekarang"
-SellNowBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-SellNowBtn.Font = Enum.Font.GothamBold
-SellNowBtn.TextSize = 11
-SellNowBtn.ZIndex = 13
-local snbc = Instance.new("UICorner")
-snbc.CornerRadius = UDim.new(0, 6)
-snbc.Parent = SellNowBtn
-SellNowBtn.MouseButton1Click:Connect(function()
-	TriggerSellFish()
-	SellNowBtn.Text = "✅ Terjual!"
-	task.wait(1)
-	SellNowBtn.Text = "💰 Jual Semua Ikan Sekarang"
-end)
-
-local ScanBtn = Instance.new("TextButton")
-ScanBtn.Parent = SellFavTab
-ScanBtn.Size = UDim2.new(1, -5, 0, 34)
-ScanBtn.BackgroundColor3 = Color3.fromRGB(35, 48, 78)
-ScanBtn.Text = "🔍 Scan Remote & Tombol (Cek Log)"
-ScanBtn.TextColor3 = Color3.fromRGB(210, 225, 240)
-ScanBtn.Font = Enum.Font.GothamBold
-ScanBtn.TextSize = 11
-ScanBtn.ZIndex = 13
-local scb = Instance.new("UICorner")
-scb.CornerRadius = UDim.new(0, 6)
-scb.Parent = ScanBtn
-ScanBtn.MouseButton1Click:Connect(function()
-	ScanRemotesAndButtons()
-	ScanBtn.Text = "✅ Tercetak di Log!"
-	task.wait(1.2)
-	ScanBtn.Text = "🔍 Scan Remote & Tombol (Cek Log)"
-end)
+AddInput(PlayerTab, "Geser Y Klik (px, default 0)", getgenv().MountRehatConfig.FishingTapOffsetY, function(txt)
+	local n = tonumber(txt)
+	if n then
+		getgenv().MountRehatConfig.FishingTapOffsetY = math.clamp(n, -150, 200)
+	end
+end, function() return getgenv().MountRehatConfig.FishingTapOffsetY end)
 
 AddToggle(PlayerTab, "Tampilkan Koordinat HUD", getgenv().MountRehatConfig.ShowCoordHud, function(v)
 	getgenv().MountRehatConfig.ShowCoordHud = v
@@ -1709,12 +1644,9 @@ end, function()
 	return getgenv().MountRehatConfig.ShowCoordHud
 end)
 
-AddToggle(PlayerTab, "Anti-AFK", getgenv().MountRehatConfig.AntiAFK, function(v)
-	getgenv().MountRehatConfig.AntiAFK = v
-	if v then
-		SendAntiAFKInputPulse()
-	end
-end, function() return getgenv().MountRehatConfig.AntiAFK end)
+AddToggle(PlayerTab, "Anti-AFK (Lompat 15m)", getgenv().MountRehatConfig.AntiAFK, function(v)
+	AntiAFKModule:SetEnabled(v)
+end, function() return AntiAFKModule.Enabled end)
 
 local CopyPosBtn = Instance.new("TextButton")
 CopyPosBtn.Parent = PlayerTab
@@ -1760,6 +1692,7 @@ AddInput(PlayerTab, "WalkSpeed (Cth: 32)", getgenv().MountRehatConfig.WalkSpeed,
 end, function() return getgenv().MountRehatConfig.WalkSpeed end)
 
 LocalPlayer.CharacterAdded:Connect(function(char)
+	TeleportSettleUntil = 0
 	task.wait(0.25)
 	local ws = tonumber(getgenv().MountRehatConfig.WalkSpeed)
 	if ws and ws > 16 then
@@ -1768,11 +1701,11 @@ LocalPlayer.CharacterAdded:Connect(function(char)
 			if hum then hum.WalkSpeed = ws end
 		end)
 	end
+	if getgenv().MountRehatConfig and getgenv().MountRehatConfig.ExtremePotatoMode then
+		HideAllOtherPlayersNow()
+	end
 end)
 
-------------------------------------------------------------------
--- TAB PERFORMA (AUTO SAVE ALL + MANUAL EXTREME POTATO + BLACK SCREEN)
-------------------------------------------------------------------
 AddToggle(PerfTab, "Auto Save All Fitur", getgenv().MountRehatConfig.AutoSaveAll, function(v)
 	getgenv().MountRehatConfig.AutoSaveAll = v
 	if v then
@@ -1812,11 +1745,8 @@ local rdc = Instance.new("UICorner")
 rdc.CornerRadius = UDim.new(0, 6)
 rdc.Parent = ResetDefaultBtn
 ResetDefaultBtn.MouseButton1Click:Connect(function()
-	local sellCf = getgenv().MountRehatConfig.SellNpcCFrame
-	local coreCf = getgenv().MountRehatConfig.CoreExchangeCFrame
 	getgenv().MountRehatConfig = CloneTable(DefaultConfig)
-	getgenv().MountRehatConfig.SellNpcCFrame = sellCf
-	getgenv().MountRehatConfig.CoreExchangeCFrame = coreCf
+	AntiAFKModule:SetEnabled(getgenv().MountRehatConfig.AntiAFK)
 	NotifyConfigSync()
 	SaveAllFeaturesNow(true)
 	ResetDefaultBtn.Text = "✅ Reset Default Selesai!"
@@ -1842,7 +1772,7 @@ local PotatoBtn = Instance.new("TextButton")
 PotatoBtn.Parent = PerfTab
 PotatoBtn.Size = UDim2.new(1, -5, 0, 34)
 PotatoBtn.BackgroundColor3 = Color3.fromRGB(80, 255, 200)
-PotatoBtn.Text = "⚡ Extreme Potato + Hide Player/Pet/Ikan (Manual)"
+PotatoBtn.Text = "⚡ Extreme Potato + Hide Player/Pet/Ikan (Auto-Save)"
 PotatoBtn.TextColor3 = Color3.fromRGB(12, 16, 26)
 PotatoBtn.Font = Enum.Font.GothamBold
 PotatoBtn.TextSize = 11
@@ -1852,10 +1782,18 @@ local ptc = Instance.new("UICorner")
 ptc.CornerRadius = UDim.new(0, 6)
 ptc.Parent = PotatoBtn
 
+RegisterConfigSync(function()
+	if getgenv().MountRehatConfig.ExtremePotatoMode then
+		PotatoBtn.Text = "✅ Extreme Potato AKTIF (Auto-Save)"
+	else
+		PotatoBtn.Text = "⚡ Extreme Potato + Hide Player/Pet/Ikan (Auto-Save)"
+	end
+end)
+
 PotatoBtn.MouseButton1Click:Connect(function()
-	ActivateExtremePotatoMode()
+	ActivateExtremePotatoMode(true)
 	NotifyConfigSync()
-	PotatoBtn.Text = "✅ Extreme Potato + Player/Pet/Ikan Hidden!"
+	PotatoBtn.Text = "✅ Extreme Potato AKTIF (Auto-Save)"
 end)
 
 local BlackGui = nil
@@ -1930,8 +1868,12 @@ end)
 ------------------------------------------------------------------
 -- SINKRONISASI UI, AUTO SAVE LOOP & JALANKAN FITUR TERSIMPAN
 ------------------------------------------------------------------
-getgenv().MountRehatConfig.ExtremePotatoMode = false
+AntiAFKModule:SetEnabled(getgenv().MountRehatConfig.AntiAFK)
 NotifyConfigSync()
+
+if getgenv().MountRehatConfig.ExtremePotatoMode then
+	ActivateExtremePotatoMode(false)
+end
 
 task.spawn(function()
 	while true do
@@ -1946,5 +1888,4 @@ if tonumber(getgenv().MountRehatConfig.WalkSpeed) and tonumber(getgenv().MountRe
 	ApplyWalkSpeed(getgenv().MountRehatConfig.WalkSpeed)
 end
 
-RunAutoFavoriteScanOnce()
 SaveAllFeaturesNow()
