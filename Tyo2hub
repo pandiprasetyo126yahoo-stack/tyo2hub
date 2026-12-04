@@ -33,7 +33,6 @@ local DefaultConfig = {
 	AntiAFK = true,
 	AutoTapFishing = false,
 	AutoTapIntervalSec = AUTO_CLICK_9_9_MIN_SEC,
-	LockPosWhileFishing = true,
 	ShowCoordHud = false,
 	ExtremePotatoMode = false,
 	HideOtherPlayers = true,
@@ -124,7 +123,6 @@ local function ApplyLoadedConfigData(data)
 			end
 		end
 	end
-	-- Pastikan interval auto click tetap 9,9 menit (594 detik) bila tersimpan nilai lama yang lebih cepat
 	if type(cfg.AutoTapIntervalSec) == "number" and cfg.AutoTapIntervalSec < AUTO_CLICK_9_9_MIN_SEC then
 		cfg.AutoTapIntervalSec = AUTO_CLICK_9_9_MIN_SEC
 	end
@@ -166,83 +164,9 @@ local PulauTerpencilSpots = {
 	{"Trading House", CFrame.new(-6637.5, 1284.8, -9694.1)}
 }
 
-------------------------------------------------------------------
--- ANTI MAJU SENDIRI PAS MANCING (LOCK POSISI & ZERO VELOCITY)
-------------------------------------------------------------------
-local FishingAnchorCFrame = nil
 local IsTeleportingNow = false
 local TeleportSettleUntil = 0
-
-local function IsPlayerHoldingOrFishing()
-	local char = LocalPlayer.Character
-	if not char then return false end
-
-	for _, child in ipairs(char:GetChildren()) do
-		if child:IsA("Tool") then
-			local n = string.lower(child.Name)
-			if string.find(n, "rod", 1, true)
-				or string.find(n, "pancing", 1, true)
-				or string.find(n, "bamboo", 1, true)
-				or string.find(n, "withering", 1, true)
-				or child:FindFirstChild("Mechanics") ~= nil then
-				return true
-			end
-		end
-	end
-
-	if char:GetAttribute("Fishing") == true or char:GetAttribute("IsFishing") == true or LocalPlayer:GetAttribute("Fishing") == true then
-		return true
-	end
-
-	return false
-end
-
-local function ZeroCharacterVelocity(char)
-	if not char then return end
-	for _, part in ipairs(char:GetDescendants()) do
-		if part:IsA("BasePart") then
-			part.AssemblyLinearVelocity = Vector3.zero
-			part.AssemblyAngularVelocity = Vector3.zero
-		end
-	end
-end
-
-RunService.Heartbeat:Connect(function()
-	if IsTeleportingNow or tick() < TeleportSettleUntil then return end
-	local cfg = getgenv().MountRehatConfig
-	if not cfg or not cfg.LockPosWhileFishing then
-		FishingAnchorCFrame = nil
-		return
-	end
-
-	local char = LocalPlayer.Character
-	local hrp = char and char:FindFirstChild("HumanoidRootPart")
-	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	if not hrp or not hrp.Parent or not hum then
-		FishingAnchorCFrame = nil
-		return
-	end
-
-	local holdingRod = IsPlayerHoldingOrFishing()
-	local moveDir = hum.MoveDirection
-
-	if holdingRod then
-		if not FishingAnchorCFrame then
-			FishingAnchorCFrame = hrp.CFrame
-		end
-		if moveDir.Magnitude < 0.05 then
-			ZeroCharacterVelocity(char)
-			local drift = (hrp.Position - FishingAnchorCFrame.Position).Magnitude
-			if drift > 0.08 then
-				hrp.CFrame = FishingAnchorCFrame
-			end
-		else
-			FishingAnchorCFrame = hrp.CFrame
-		end
-	else
-		FishingAnchorCFrame = nil
-	end
-end)
+local AutoClickActionBusy = false
 
 ------------------------------------------------------------------
 -- HELPER KLIK TOMBOL UI & AUTO CLICK PANCING ("TAP") TIAP 9,9 MENIT
@@ -250,8 +174,13 @@ end)
 local function IsGuiActuallyVisible(obj)
 	local cur = obj
 	while cur and cur ~= PlayerGui do
-		if cur:IsA("GuiObject") and not cur.Visible then
-			return false
+		if cur:IsA("GuiObject") then
+			if not cur.Visible then
+				return false
+			end
+			if cur.AbsoluteSize.X <= 1 or cur.AbsoluteSize.Y <= 1 then
+				return false
+			end
 		end
 		if cur:IsA("LayerCollector") and not cur.Enabled then
 			return false
@@ -283,6 +212,25 @@ local function FireSignalList(signal)
 	return okAny
 end
 
+local function SendScreenTap(x, y)
+	local tapped = false
+	pcall(function()
+		if VirtualInputManager and x > 0 and y > 0 then
+			VirtualInputManager:SendMouseButtonEvent(x, y, 0, true, game, 1)
+			task.wait(0.03)
+			VirtualInputManager:SendMouseButtonEvent(x, y, 0, false, game, 1)
+			tapped = true
+		end
+	end)
+	pcall(function()
+		VirtualUser:CaptureController()
+		local camCF = Workspace.CurrentCamera and Workspace.CurrentCamera.CFrame or CFrame.new()
+		VirtualUser:ClickButton1(Vector2.new(x, y), camCF)
+		tapped = true
+	end)
+	return tapped
+end
+
 local function TriggerGuiButton(btn)
 	if not btn or not btn.Parent or not IsGuiActuallyVisible(btn) then
 		return false
@@ -294,6 +242,7 @@ local function TriggerGuiButton(btn)
 			if FireSignalList(btn.MouseButton1Click) then fired = true end
 			if FireSignalList(btn.Activated) then fired = true end
 			if FireSignalList(btn.MouseButton1Down) then fired = true end
+			task.wait(0.02)
 			if FireSignalList(btn.MouseButton1Up) then fired = true end
 		end
 	end)
@@ -303,15 +252,10 @@ local function TriggerGuiButton(btn)
 		local size = btn.AbsoluteSize
 		local centerX = pos.X + (size.X * 0.5)
 		local centerY = pos.Y + (size.Y * 0.5)
-		if centerX > 0 and centerY > 0 and size.X > 1 and size.Y > 1 then
-			if VirtualInputManager then
-				VirtualInputManager:SendMouseButtonEvent(centerX, centerY, 0, true, game, 1)
-				task.wait(0.01)
-				VirtualInputManager:SendMouseButtonEvent(centerX, centerY, 0, false, game, 1)
+		if centerX > 0 and centerY > 0 and size.X > 2 and size.Y > 2 then
+			if SendScreenTap(centerX, centerY) then
 				fired = true
 			end
-			VirtualUser:ClickButton1(Vector2.new(centerX, centerY), Workspace.CurrentCamera and Workspace.CurrentCamera.CFrame or CFrame.new())
-			fired = true
 		end
 	end)
 
@@ -333,10 +277,11 @@ end
 
 local function FindTapFishingButton()
 	local hubGui = PlayerGui:FindFirstChild("MountRehatHubGui")
+	local blackGui = PlayerGui:FindFirstChild("MountRehatBlackScreen")
 
 	for _, obj in ipairs(PlayerGui:GetDescendants()) do
 		if (obj:IsA("TextButton") or obj:IsA("ImageButton")) and obj.Active and IsGuiActuallyVisible(obj) then
-			if hubGui and obj:IsDescendantOf(hubGui) then
+			if (hubGui and obj:IsDescendantOf(hubGui)) or (blackGui and obj:IsDescendantOf(blackGui)) then
 				continue
 			end
 			local textBlob, nameBlob = ExtractButtonText(obj)
@@ -351,7 +296,7 @@ local function FindTapFishingButton()
 	local fallbackKeywords = {"fish", "pancing", "cast", "reel", "tarik"}
 	for _, obj in ipairs(PlayerGui:GetDescendants()) do
 		if (obj:IsA("TextButton") or obj:IsA("ImageButton")) and obj.Active and IsGuiActuallyVisible(obj) then
-			if hubGui and obj:IsDescendantOf(hubGui) then
+			if (hubGui and obj:IsDescendantOf(hubGui)) or (blackGui and obj:IsDescendantOf(blackGui)) then
 				continue
 			end
 			local textBlob, nameBlob = ExtractButtonText(obj)
@@ -379,6 +324,23 @@ local function GetAutoTapIntervalSec()
 	return math.clamp(val, 1, 3600)
 end
 
+local function ExecuteAutoClickOnce()
+	if AutoClickActionBusy then return false end
+	AutoClickActionBusy = true
+	local ok = false
+	pcall(function()
+		local tapBtn = FindTapFishingButton()
+		if tapBtn then
+			ok = TriggerGuiButton(tapBtn)
+		else
+			local vp = Workspace.CurrentCamera and Workspace.CurrentCamera.ViewportSize or Vector2.new(800, 600)
+			ok = SendScreenTap(vp.X * 0.5, vp.Y * 0.5)
+		end
+	end)
+	AutoClickActionBusy = false
+	return ok
+end
+
 local function TryAutoTapFishingOnce(forceNow)
 	local cfg = getgenv().MountRehatConfig
 	if not cfg or not cfg.AutoTapFishing then return false end
@@ -393,16 +355,7 @@ local function TryAutoTapFishingOnce(forceNow)
 
 	AutoTapBusy = true
 	LastAutoTapTime = now
-	local ok = pcall(function()
-		local tapBtn = FindTapFishingButton()
-		if tapBtn then
-			TriggerGuiButton(tapBtn)
-		else
-			VirtualUser:CaptureController()
-			local camCF = Workspace.CurrentCamera and Workspace.CurrentCamera.CFrame or CFrame.new()
-			VirtualUser:ClickButton1(Vector2.new(0, 0), camCF)
-		end
-	end)
+	local ok = ExecuteAutoClickOnce()
 	AutoTapBusy = false
 	return ok
 end
@@ -423,7 +376,7 @@ task.spawn(function()
 			if elapsed >= interval then
 				TryAutoTapFishingOnce(true)
 			end
-			task.wait(1)
+			task.wait(0.5)
 		else
 			task.wait(1)
 		end
@@ -431,9 +384,9 @@ task.spawn(function()
 end)
 
 ------------------------------------------------------------------
--- ANTI-AFK: TANPA REJOIN LOOP & PENCET TOMBOL PANCING BERKALA
+-- ANTI-AFK: STABIL TANPA REJOIN & AMAN DARI IDLE KICK
 ------------------------------------------------------------------
-local ANTI_AFK_INTERVAL_SEC = AUTO_CLICK_9_9_MIN_SEC -- 594 detik (9,9 menit)
+local ANTI_AFK_INTERVAL_SEC = 180 -- 3 menit sekali (lebih aman dari batas idle 20 menit Roblox)
 local LastAntiAFKPulse = 0
 local AntiAFKPulseRunning = false
 
@@ -457,7 +410,7 @@ local function SendAntiAFKInputPulse(force)
 	if IsTeleportingNow or AntiAFKPulseRunning then return end
 
 	local now = tick()
-	if not force and (now - LastAntiAFKPulse) < 20 then
+	if not force and (now - LastAntiAFKPulse) < 30 then
 		return
 	end
 
@@ -465,15 +418,16 @@ local function SendAntiAFKInputPulse(force)
 	LastAntiAFKPulse = now
 
 	pcall(function()
+		DisableIdledConnections()
 		VirtualUser:CaptureController()
-		local camCF = Workspace.CurrentCamera and Workspace.CurrentCamera.CFrame or CFrame.new()
-		VirtualUser:ClickButton2(Vector2.new(0, 0), camCF)
+		VirtualUser:ClickButton2(Vector2.zero)
 	end)
 
 	pcall(function()
-		local fishBtn = FindTapFishingButton()
-		if fishBtn then
-			TriggerGuiButton(fishBtn)
+		if VirtualInputManager then
+			VirtualInputManager:SendMouseMoveEvent(10, 10, game)
+			task.wait(0.02)
+			VirtualInputManager:SendMouseMoveEvent(12, 12, game)
 		end
 	end)
 
@@ -506,7 +460,6 @@ local function SetupAntiAFKSystem()
 			if getgenv().MountRehatAntiAFKToken == myToken
 				and getgenv().MountRehatConfig
 				and getgenv().MountRehatConfig.AntiAFK then
-				DisableIdledConnections()
 				SendAntiAFKInputPulse(true)
 			end
 		end
@@ -518,6 +471,16 @@ SetupAntiAFKSystem()
 ------------------------------------------------------------------
 -- HELPER TELEPORT & AUTO TELEPORT TIAP 1 MENIT (STABIL JANGKA PANJANG)
 ------------------------------------------------------------------
+local function ZeroCharacterVelocity(char)
+	if not char then return end
+	for _, part in ipairs(char:GetDescendants()) do
+		if part:IsA("BasePart") then
+			part.AssemblyLinearVelocity = Vector3.zero
+			part.AssemblyAngularVelocity = Vector3.zero
+		end
+	end
+end
+
 local function ReleaseSeatAndMount()
 	pcall(function()
 		local char = LocalPlayer.Character
@@ -590,7 +553,6 @@ local function ForceTeleportCFrame(targetCF, retries)
 	retries = retries or 8
 	local dest = targetCF + Vector3.new(0, 3.0, 0)
 	IsTeleportingNow = true
-	FishingAnchorCFrame = nil
 	TeleportSettleUntil = tick() + 1.0
 
 	local success = false
@@ -612,9 +574,6 @@ local function ForceTeleportCFrame(targetCF, retries)
 				task.wait(0.05)
 				if hrp.Parent and (hrp.Position - dest.Position).Magnitude < 12 then
 					TeleportSettleUntil = tick() + 0.65
-					if getgenv().MountRehatConfig and getgenv().MountRehatConfig.LockPosWhileFishing and IsPlayerHoldingOrFishing() then
-						FishingAnchorCFrame = hrp.CFrame
-					end
 					success = true
 					break
 				end
@@ -1434,7 +1393,8 @@ end
 AddToggle(PlayerTab, "Auto Tap (9,9 Menit)", getgenv().MountRehatConfig.AutoTapFishing, function(v)
 	getgenv().MountRehatConfig.AutoTapFishing = v
 	if v then
-		LastAutoTapTime = tick()
+		LastAutoTapTime = tick() - GetAutoTapIntervalSec()
+		TryAutoTapFishingOnce(true)
 	end
 end, function() return getgenv().MountRehatConfig.AutoTapFishing end)
 
@@ -1444,18 +1404,6 @@ AddInput(PlayerTab, "Jeda Auto Click (detik, 9.9m = 594)", getgenv().MountRehatC
 		getgenv().MountRehatConfig.AutoTapIntervalSec = math.clamp(n, 1, 3600)
 	end
 end, function() return getgenv().MountRehatConfig.AutoTapIntervalSec end)
-
-AddToggle(PlayerTab, "Anti Maju Sendiri Pas Mancing", getgenv().MountRehatConfig.LockPosWhileFishing, function(v)
-	getgenv().MountRehatConfig.LockPosWhileFishing = v
-	if v then
-		local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-		if hrp then
-			FishingAnchorCFrame = hrp.CFrame
-		end
-	else
-		FishingAnchorCFrame = nil
-	end
-end, function() return getgenv().MountRehatConfig.LockPosWhileFishing end)
 
 AddToggle(PlayerTab, "Tampilkan Koordinat HUD", getgenv().MountRehatConfig.ShowCoordHud, function(v)
 	getgenv().MountRehatConfig.ShowCoordHud = v
@@ -1517,7 +1465,6 @@ AddInput(PlayerTab, "WalkSpeed (Cth: 32)", getgenv().MountRehatConfig.WalkSpeed,
 end, function() return getgenv().MountRehatConfig.WalkSpeed end)
 
 LocalPlayer.CharacterAdded:Connect(function(char)
-	FishingAnchorCFrame = nil
 	TeleportSettleUntil = 0
 	task.wait(0.25)
 	local ws = tonumber(getgenv().MountRehatConfig.WalkSpeed)
