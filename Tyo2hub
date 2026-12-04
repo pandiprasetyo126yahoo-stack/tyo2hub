@@ -26,7 +26,7 @@ local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
 ------------------------------------------------------------------
 -- KONFIGURASI DEFAULT MOUNT REHAT
 ------------------------------------------------------------------
-local AUTO_CLICK_9_9_MIN_SEC = 9.9 * 60 -- 594 detik (9,9 menit)
+local AUTO_CLICK_DEFAULT_SEC = 10
 local DEFAULT_FISHING_OFFSET_Y = 0
 -- Posisi lingkaran tombol pancing di bawah tulisan "TAP" (kanan bawah)
 local DEFAULT_TAP_RATIO_X = 0.865
@@ -36,7 +36,7 @@ local DefaultConfig = {
 	AutoSaveAll = true,
 	AntiAFK = true,
 	AutoTapFishing = false,
-	AutoTapIntervalSec = AUTO_CLICK_9_9_MIN_SEC,
+	AutoTapIntervalSec = AUTO_CLICK_DEFAULT_SEC,
 	FishingTapOffsetY = DEFAULT_FISHING_OFFSET_Y,
 	TapRatioX = DEFAULT_TAP_RATIO_X,
 	TapRatioY = DEFAULT_TAP_RATIO_Y,
@@ -130,8 +130,10 @@ local function ApplyLoadedConfigData(data)
 			end
 		end
 	end
-	if type(cfg.AutoTapIntervalSec) == "number" and cfg.AutoTapIntervalSec < AUTO_CLICK_9_9_MIN_SEC then
-		cfg.AutoTapIntervalSec = AUTO_CLICK_9_9_MIN_SEC
+	if type(cfg.AutoTapIntervalSec) ~= "number" or cfg.AutoTapIntervalSec < 1 then
+		cfg.AutoTapIntervalSec = AUTO_CLICK_DEFAULT_SEC
+	else
+		cfg.AutoTapIntervalSec = math.clamp(cfg.AutoTapIntervalSec, 1, 3600)
 	end
 	if type(cfg.FishingTapOffsetY) ~= "number" then
 		cfg.FishingTapOffsetY = DEFAULT_FISHING_OFFSET_Y
@@ -379,7 +381,7 @@ local function GetAutoTapIntervalSec()
 	local cfg = getgenv().MountRehatConfig
 	local val = cfg and tonumber(cfg.AutoTapIntervalSec)
 	if not val or val <= 0 then
-		return AUTO_CLICK_9_9_MIN_SEC
+		return AUTO_CLICK_DEFAULT_SEC
 	end
 	return math.clamp(val, 1, 3600)
 end
@@ -436,9 +438,9 @@ task.spawn(function()
 			if elapsed >= interval then
 				TryAutoTapFishingOnce(true)
 			end
-			task.wait(0.5)
+			task.wait(0.25)
 		else
-			task.wait(1)
+			task.wait(0.5)
 		end
 	end
 end)
@@ -1450,7 +1452,7 @@ for _, spot in ipairs(PulauTerpencilSpots) do
 	end)
 end
 
-AddToggle(PlayerTab, "Auto Tap (9,9 Menit)", getgenv().MountRehatConfig.AutoTapFishing, function(v)
+AddToggle(PlayerTab, "Auto Tap (10 Detik)", getgenv().MountRehatConfig.AutoTapFishing, function(v)
 	getgenv().MountRehatConfig.AutoTapFishing = v
 	if v then
 		LastAutoTapTime = tick() - GetAutoTapIntervalSec()
@@ -1458,7 +1460,7 @@ AddToggle(PlayerTab, "Auto Tap (9,9 Menit)", getgenv().MountRehatConfig.AutoTapF
 	end
 end, function() return getgenv().MountRehatConfig.AutoTapFishing end)
 
-AddInput(PlayerTab, "Jeda Auto Click (detik, 9.9m = 594)", getgenv().MountRehatConfig.AutoTapIntervalSec, function(txt)
+AddInput(PlayerTab, "Jeda Auto Click (detik, default 10)", getgenv().MountRehatConfig.AutoTapIntervalSec, function(txt)
 	local n = tonumber(txt)
 	if n then
 		getgenv().MountRehatConfig.AutoTapIntervalSec = math.clamp(n, 1, 3600)
