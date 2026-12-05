@@ -223,40 +223,103 @@ end
 SetupAntiAFKSystem()
 
 ------------------------------------------------------------------
--- HELPER TELEPORT
+-- HELPER TELEPORT (DIPERBAIKI)
 ------------------------------------------------------------------
+local function ReleaseSeatAndWelds(char, hum, hrp)
+	pcall(function()
+		if hum then
+			hum.Sit = false
+			hum.PlatformStand = false
+			hum:ChangeState(Enum.HumanoidStateType.GettingUp)
+			if hum.SeatPart then
+				hum.SeatPart = nil
+			end
+		end
+		if hrp then
+			for _, obj in ipairs(hrp:GetJoints()) do
+				if obj:IsA("Weld") or obj:IsA("WeldConstraint") or obj:IsA("Motor6D") then
+					if obj.Part0 and (obj.Part0:IsA("Seat") or obj.Part0:IsA("VehicleSeat"))
+						or obj.Part1 and (obj.Part1:IsA("Seat") or obj.Part1:IsA("VehicleSeat")) then
+						obj:Destroy()
+					end
+				end
+			end
+		end
+	end)
+end
+
+local function ApplyCharacterCFrame(char, hrp, destCF)
+	local moved = false
+	pcall(function()
+		if char and char.PrimaryPart then
+			char:PivotTo(destCF)
+			moved = true
+		elseif char then
+			char:PivotTo(destCF)
+			moved = true
+		end
+	end)
+	if not moved and hrp then
+		pcall(function()
+			hrp.CFrame = destCF
+		end)
+	end
+end
+
 local function ForceTeleportCFrame(targetCF, retries)
-	retries = retries or 4
-	local dest = targetCF + Vector3.new(0, 2.5, 0)
+	retries = retries or 6
+	local dest = CFrame.new(targetCF.Position + Vector3.new(0, 3, 0)) * targetCF.Rotation
+
 	for _ = 1, retries do
 		local char = LocalPlayer.Character
 		local hum = char and char:FindFirstChildOfClass("Humanoid")
 		local hrp = char and char:FindFirstChild("HumanoidRootPart")
-		if hrp and hrp.Parent then
+
+		if char and hrp and hrp.Parent then
 			pcall(function()
-				if hum and hum.Sit then hum.Sit = false end
-				pcall(function() LocalPlayer:RequestStreamAroundAsync(dest.Position, 10) end)
-				hrp.Anchored = false
+				ReleaseSeatAndWelds(char, hum, hrp)
+				pcall(function()
+					LocalPlayer:RequestStreamAroundAsync(dest.Position, 16)
+				end)
+
+				hrp.Anchored = true
 				hrp.AssemblyLinearVelocity = Vector3.zero
 				hrp.AssemblyAngularVelocity = Vector3.zero
-				hrp.CFrame = dest
+				ApplyCharacterCFrame(char, hrp, dest)
 			end)
+
+			task.wait(0.08)
+
+			pcall(function()
+				if hrp and hrp.Parent then
+					hrp.AssemblyLinearVelocity = Vector3.zero
+					hrp.AssemblyAngularVelocity = Vector3.zero
+					hrp.Anchored = false
+				end
+			end)
+
 			task.wait(0.05)
-			if hrp.Parent and (hrp.Position - dest.Position).Magnitude < 12 then
+
+			if hrp and hrp.Parent and (hrp.Position - dest.Position).Magnitude < 15 then
 				return true
 			end
 		else
-			task.wait(0.1)
+			task.wait(0.15)
 		end
 	end
+
 	return false
 end
 
 local function TeleportToSpotByName(spotName)
 	for _, entry in ipairs(PulauTerpencilSpots) do
 		if entry[1] == spotName and typeof(entry[2]) == "CFrame" then
-			return ForceTeleportCFrame(entry[2], 5)
+			return ForceTeleportCFrame(entry[2], 6)
 		end
+	end
+	if #PulauTerpencilSpots > 0 and typeof(PulauTerpencilSpots[1][2]) == "CFrame" then
+		getgenv().MountRehatConfig.SelectedTpName = PulauTerpencilSpots[1][1]
+		return ForceTeleportCFrame(PulauTerpencilSpots[1][2], 6)
 	end
 	return false
 end
@@ -753,7 +816,8 @@ local function CreateTab(name)
 	page.Size = UDim2.new(1, 0, 1, 0)
 	page.BackgroundTransparency = 1
 	page.Visible = false
-	page.CanvasSize = UDim2.new(0, 0, 2.2, 0)
+	page.CanvasSize = UDim2.new(0, 0, 0, 0)
+	page.AutomaticCanvasSize = Enum.AutomaticSize.Y
 	page.ScrollBarThickness = 3
 	page.ZIndex = 12
 
@@ -903,7 +967,7 @@ local scy = Instance.new("UICorner")
 scy.CornerRadius = UDim.new(0, 6)
 scy.Parent = SpotCycleBtn
 
-RegisterConfigSync(function()
+local function SyncSelectedSpotUI()
 	for i, entry in ipairs(PulauTerpencilSpots) do
 		if entry[1] == getgenv().MountRehatConfig.SelectedTpName then
 			spotIdx = i
@@ -911,12 +975,14 @@ RegisterConfigSync(function()
 		end
 	end
 	SpotCycleBtn.Text = " 📌 Target Auto TP: " .. PulauTerpencilSpots[spotIdx][1]
-end)
+end
+
+RegisterConfigSync(SyncSelectedSpotUI)
 
 SpotCycleBtn.MouseButton1Click:Connect(function()
 	spotIdx = (spotIdx % #PulauTerpencilSpots) + 1
 	getgenv().MountRehatConfig.SelectedTpName = PulauTerpencilSpots[spotIdx][1]
-	SpotCycleBtn.Text = " 📌 Target Auto TP: " .. PulauTerpencilSpots[spotIdx][1]
+	SyncSelectedSpotUI()
 	SaveAllFeaturesNow()
 end)
 
@@ -945,7 +1011,7 @@ task.spawn(function()
 	end
 end)
 
-for _, spot in ipairs(PulauTerpencilSpots) do
+for idx, spot in ipairs(PulauTerpencilSpots) do
 	local tpBtn = Instance.new("TextButton")
 	tpBtn.Parent = TpTab
 	tpBtn.Size = UDim2.new(1, -5, 0, 34)
@@ -961,7 +1027,12 @@ for _, spot in ipairs(PulauTerpencilSpots) do
 	tbc.Parent = tpBtn
 
 	tpBtn.MouseButton1Click:Connect(function()
-		local ok = ForceTeleportCFrame(spot[2], 5)
+		spotIdx = idx
+		getgenv().MountRehatConfig.SelectedTpName = spot[1]
+		SyncSelectedSpotUI()
+		SaveAllFeaturesNow()
+
+		local ok = ForceTeleportCFrame(spot[2], 6)
 		tpBtn.Text = ok and (" ✅ Sampai: " .. spot[1]) or (" ❌ Gagal TP: " .. spot[1])
 		task.wait(1)
 		tpBtn.Text = " 🚀 TP: " .. spot[1]
