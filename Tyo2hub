@@ -1,5 +1,5 @@
 -- ==============================================================================
--- TYO HUB V3 - MOUNT REHAT EDITION (TELEPORT, PLAYER & PERFORMA)
+-- TYO HUB V3 - MOUNT REHAT EDITION (TELEPORT, PLAYER, AUTO CLICK & EXTREME ANTI-LAG)
 -- ==============================================================================
 if not game:IsLoaded() then
 	game.Loaded:Wait()
@@ -16,7 +16,6 @@ local HttpService = game:GetService("HttpService")
 local VirtualUser = game:GetService("VirtualUser")
 local VirtualInputManager = pcall(function() return game:GetService("VirtualInputManager") end) and game:GetService("VirtualInputManager") or nil
 local UIS = game:GetService("UserInputService")
-local RunService = game:GetService("RunService")
 local Stats = game:GetService("Stats")
 local Lighting = game:GetService("Lighting")
 local Workspace = game:GetService("Workspace")
@@ -41,7 +40,7 @@ local DefaultConfig = {
 	TapRatioX = DEFAULT_TAP_RATIO_X,
 	TapRatioY = DEFAULT_TAP_RATIO_Y,
 	ShowCoordHud = false,
-	ExtremePotatoMode = false,
+	ExtremePotatoMode = true,
 	HideOtherPlayers = true,
 	HideAllPetsAndFish = true,
 	AutoTp1Min = true,
@@ -93,6 +92,7 @@ local function SerializeCurrentConfig()
 			payload[key] = val
 		end
 	end
+	payload.ExtremePotatoMode = true
 	return payload
 end
 
@@ -144,6 +144,7 @@ local function ApplyLoadedConfigData(data)
 	if type(cfg.TapRatioY) ~= "number" then
 		cfg.TapRatioY = DEFAULT_TAP_RATIO_Y
 	end
+	cfg.ExtremePotatoMode = true
 	return true
 end
 
@@ -165,6 +166,7 @@ local function LoadAllFeaturesNow()
 		loaded = ApplyLoadedConfigData(getgenv().MountRehatSavedCache)
 	end
 
+	getgenv().MountRehatConfig.ExtremePotatoMode = true
 	return loaded
 end
 
@@ -479,10 +481,10 @@ task.spawn(function()
 end)
 
 ------------------------------------------------------------------
--- ANTI-AFK: TEKAN TOMBOL LOMPAT TIAP 15 MENIT (TANPA PENCET W)
+-- ANTI-AFK: TEKAN TOMBOL LOMPAT (TANPA PENCET W)
 ------------------------------------------------------------------
 local AntiAFKModule = {}
-AntiAFKModule.IntervalSec = 15 * 60 -- 900 detik (15 menit)
+AntiAFKModule.IntervalSec = 15 * 60
 AntiAFKModule.Enabled = (getgenv().MountRehatConfig and getgenv().MountRehatConfig.AntiAFK ~= false)
 
 local function FindJumpGuiButton()
@@ -611,35 +613,27 @@ end
 SetupAntiAFKSystem()
 
 ------------------------------------------------------------------
--- HELPER TELEPORT & AUTO TELEPORT (ANTI MACET LAMA + ANTI TENGGELAM)
+-- HELPER TELEPORT & AUTO TELEPORT TIAP 1 MENIT (STABIL JANGKA PANJANG)
 ------------------------------------------------------------------
-local function GetReadyCharacterParts()
-	local char = LocalPlayer.Character
-	if not char or not char.Parent then
-		return nil, nil, nil
+local function ZeroCharacterVelocity(char)
+	if not char then return end
+	for _, part in ipairs(char:GetDescendants()) do
+		if part:IsA("BasePart") then
+			part.AssemblyLinearVelocity = Vector3.zero
+			part.AssemblyAngularVelocity = Vector3.zero
+		end
 	end
-	local hrp = char:FindFirstChild("HumanoidRootPart")
-	local hum = char:FindFirstChildOfClass("Humanoid")
-	if not hrp or not hrp.Parent or not hum or not hum.Parent then
-		return nil, nil, nil
-	end
-	if hum.Health <= 0 then
-		return nil, nil, nil
-	end
-	return char, hrp, hum
 end
 
-local function ReleaseSeatAndMount(char, hum)
+local function ReleaseSeatAndMount()
 	pcall(function()
+		local char = LocalPlayer.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
 		if hum then
 			hum.Sit = false
 			hum.PlatformStand = false
 			if hum.SeatPart then
 				hum.SeatPart = nil
-			end
-			local state = hum:GetState()
-			if state == Enum.HumanoidStateType.Seated or state == Enum.HumanoidStateType.PlatformStand then
-				hum:ChangeState(Enum.HumanoidStateType.GettingUp)
 			end
 		end
 
@@ -652,10 +646,6 @@ local function ReleaseSeatAndMount(char, hum)
 					if isExternalWeld then
 						desc.Enabled = false
 					end
-				elseif desc:IsA("Seat") or desc:IsA("VehicleSeat") then
-					if desc.Occupant and desc.Occupant.Parent == char then
-						desc:Sit(nil)
-					end
 				elseif desc:IsA("BodyVelocity") or desc:IsA("BodyPosition") or desc:IsA("BodyGyro") or desc:IsA("LinearVelocity") or desc:IsA("VectorForce") or desc:IsA("AlignPosition") then
 					desc:Destroy()
 				end
@@ -667,65 +657,30 @@ end
 local function IsCharacterInWater(char, hum)
 	if not char or not hum then return false end
 	local ok, state = pcall(function() return hum:GetState() end)
-	if ok and state == Enum.HumanoidStateType.Swimming then
-		return true
-	end
-	local hrp = char:FindFirstChild("HumanoidRootPart")
-	if hrp then
-		local terrain = Workspace:FindFirstChildOfClass("Terrain")
-		if terrain then
-			local okRegion, materials = pcall(function()
-				local minP = hrp.Position - Vector3.new(1.5, 2.5, 1.5)
-				local maxP = hrp.Position + Vector3.new(1.5, 1.5, 1.5)
-				local region = Region3.new(minP, maxP):ExpandToGrid(4)
-				return terrain:ReadVoxels(region, 4)
-			end)
-			if okRegion and materials then
-				local size = materials.Size
-				for x = 1, size.X do
-					for y = 1, size.Y do
-						for z = 1, size.Z do
-							if materials[x][y][z] == Enum.Material.Water then
-								return true
-							end
-						end
-					end
-				end
-			end
-		end
-	end
-	return false
-end
-
-local function ZeroCharacterVelocity(char)
-	if not char then return end
-	pcall(function()
-		for _, part in ipairs(char:GetDescendants()) do
-			if part:IsA("BasePart") then
-				part.AssemblyLinearVelocity = Vector3.zero
-				part.AssemblyAngularVelocity = Vector3.zero
-			end
-		end
-	end)
+	return ok and state == Enum.HumanoidStateType.Swimming
 end
 
 local function ApplyCharacterCFrameSafe(cf)
-	local char, hrp, hum = GetReadyCharacterParts()
-	if not char or not hrp or not hum then return false end
+	local char = LocalPlayer.Character
+	if not char then return false end
 
-	local ok = pcall(function()
-		ReleaseSeatAndMount(char, hum)
+	local hrp = char:FindFirstChild("HumanoidRootPart")
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	if not hrp or not hrp.Parent then return false end
 
-		local state = hum:GetState()
-		if IsCharacterInWater(char, hum) or state == Enum.HumanoidStateType.Swimming or state == Enum.HumanoidStateType.Seated then
-			hum:ChangeState(Enum.HumanoidStateType.GettingUp)
-		else
-			hum:ChangeState(Enum.HumanoidStateType.Running)
+	pcall(function()
+		ReleaseSeatAndMount()
+		if hum then
+			if IsCharacterInWater(char, hum) then
+				hum:ChangeState(Enum.HumanoidStateType.GettingUp)
+			else
+				hum:ChangeState(Enum.HumanoidStateType.Running)
+			end
 		end
 
 		ZeroCharacterVelocity(char)
-		hrp.Anchored = false
 
+		hrp.Anchored = false
 		if char.PrimaryPart then
 			char:PivotTo(cf)
 		else
@@ -735,7 +690,7 @@ local function ApplyCharacterCFrameSafe(cf)
 		ZeroCharacterVelocity(char)
 	end)
 
-	return ok
+	return true
 end
 
 local function ForceTeleportCFrame(targetCF, retries)
@@ -746,35 +701,29 @@ local function ForceTeleportCFrame(targetCF, retries)
 
 	local success = false
 	for attempt = 1, retries do
-		local char, hrp, hum = GetReadyCharacterParts()
-		if char and hrp and hum then
+		local char = LocalPlayer.Character
+		local hrp = char and char:FindFirstChild("HumanoidRootPart")
+		if hrp and hrp.Parent then
 			pcall(function()
-				if LocalPlayer.RequestStreamAroundAsync then
-					LocalPlayer:RequestStreamAroundAsync(dest.Position, 16)
-				end
+				LocalPlayer:RequestStreamAroundAsync(dest.Position, 16)
 			end)
-
 			ApplyCharacterCFrameSafe(dest)
-			task.wait(0.12)
+			task.wait(attempt <= 2 and 0.08 or 0.05)
 
-			char, hrp, hum = GetReadyCharacterParts()
-			if hrp and (hrp.Position - dest.Position).Magnitude < 12 then
-				ZeroCharacterVelocity(char)
-				task.wait(0.2)
-
-				char, hrp, hum = GetReadyCharacterParts()
-				if hrp and (hrp.Position - dest.Position).Magnitude < 14 then
+			if hrp.Parent and (hrp.Position - dest.Position).Magnitude < 12 then
+				pcall(function()
+					hrp.Anchored = false
+					ZeroCharacterVelocity(char)
+				end)
+				task.wait(0.05)
+				if hrp.Parent and (hrp.Position - dest.Position).Magnitude < 12 then
 					TeleportSettleUntil = tick() + 0.65
 					success = true
 					break
 				end
 			end
-
-			if attempt >= 3 then
-				task.wait(0.2)
-			end
 		else
-			task.wait(0.25)
+			task.wait(0.15)
 		end
 	end
 
@@ -782,16 +731,23 @@ local function ForceTeleportCFrame(targetCF, retries)
 	return success
 end
 
-local function TeleportToSpotByName(spotName)
+local function GetSpotCFrameByName(spotName)
 	for _, entry in ipairs(PulauTerpencilSpots) do
 		if entry[1] == spotName and typeof(entry[2]) == "CFrame" then
-			return ForceTeleportCFrame(entry[2], 8)
+			return entry[2]
 		end
+	end
+	return PulauTerpencilSpots[1][2]
+end
+
+local function TeleportToSpotByName(spotName)
+	local cf = GetSpotCFrameByName(spotName)
+	if typeof(cf) == "CFrame" then
+		return ForceTeleportCFrame(cf, 8)
 	end
 	return false
 end
 
--- Loop Auto TP tahan lama + otomatis angkat karakter jika turun/terbenam di air
 if getgenv().MountRehatAutoTpLoopRunning then
 	getgenv().MountRehatAutoTpToken = (getgenv().MountRehatAutoTpToken or 0) + 1
 end
@@ -800,50 +756,28 @@ local myAutoTpToken = (getgenv().MountRehatAutoTpToken or 0) + 1
 getgenv().MountRehatAutoTpToken = myAutoTpToken
 
 task.spawn(function()
-	local lastTpTime = os.clock()
-	local isTeleporting = false
-
 	while getgenv().MountRehatAutoTpToken == myAutoTpToken do
-		task.wait(0.5)
-		local okTick = pcall(function()
-			local cfg = getgenv().MountRehatConfig
-			if not cfg then return end
+		task.wait(1)
+		local cfg = getgenv().MountRehatConfig
+		if cfg and cfg.AutoTp1Min then
+			pcall(function()
+				local intervalSec = math.max(tonumber(cfg.AutoTpIntervalSec) or 60, 5)
+				local startTime = tick()
 
-			if not cfg.AutoTp1Min then
-				lastTpTime = os.clock()
-				return
-			end
+				while getgenv().MountRehatAutoTpToken == myAutoTpToken
+					and getgenv().MountRehatConfig
+					and getgenv().MountRehatConfig.AutoTp1Min
+					and (tick() - startTime < intervalSec) do
+					task.wait(1)
+				end
 
-			if isTeleporting then
-				return
-			end
-
-			local char, hrp, hum = GetReadyCharacterParts()
-			if not char or not hrp or not hum then
-				return
-			end
-
-			local intervalSec = math.max(tonumber(cfg.AutoTpIntervalSec) or 60, 5)
-			local now = os.clock()
-			local dueByTimer = (now - lastTpTime) >= intervalSec
-			local stuckInWater = IsCharacterInWater(char, hum)
-
-			if dueByTimer or stuckInWater then
-				isTeleporting = true
-				lastTpTime = os.clock()
-				task.spawn(function()
-					pcall(function()
-						TeleportToSpotByName(cfg.SelectedTpName)
-					end)
-					lastTpTime = os.clock()
-					isTeleporting = false
-				end)
-			end
-		end)
-
-		if not okTick then
-			isTeleporting = false
-			task.wait(0.5)
+				if getgenv().MountRehatAutoTpToken == myAutoTpToken
+					and getgenv().MountRehatConfig
+					and getgenv().MountRehatConfig.AutoTp1Min then
+					local activeCfg = getgenv().MountRehatConfig
+					TeleportToSpotByName(activeCfg.SelectedTpName)
+				end
+			end)
 		end
 	end
 end)
@@ -1747,6 +1681,7 @@ rdc.Parent = ResetDefaultBtn
 ResetDefaultBtn.MouseButton1Click:Connect(function()
 	getgenv().MountRehatConfig = CloneTable(DefaultConfig)
 	AntiAFKModule:SetEnabled(getgenv().MountRehatConfig.AntiAFK)
+	ActivateExtremePotatoMode(false)
 	NotifyConfigSync()
 	SaveAllFeaturesNow(true)
 	ResetDefaultBtn.Text = "✅ Reset Default Selesai!"
@@ -1871,9 +1806,8 @@ end)
 AntiAFKModule:SetEnabled(getgenv().MountRehatConfig.AntiAFK)
 NotifyConfigSync()
 
-if getgenv().MountRehatConfig.ExtremePotatoMode then
-	ActivateExtremePotatoMode(false)
-end
+getgenv().MountRehatConfig.ExtremePotatoMode = true
+ActivateExtremePotatoMode(false)
 
 task.spawn(function()
 	while true do
