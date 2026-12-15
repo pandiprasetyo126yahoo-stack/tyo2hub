@@ -1,7 +1,9 @@
 -- ==============================================================================
 -- TYO HUB V3 (AEMEATH WUTHERING WAVES EDITION) | NO-KEY & MULTI-DEVICE
 -- MAP: MOUNT SOREYA UPDATE (EXTREME POTATO & MINIMAL RENDER DISTANCE)
--- UPDATED: After Summit (7418.5, 1907.5, -9006.7), TP to red portal/zone
+-- UPDATED: Added "Mode Terbang saat Auto Summit" + "Kecepatan Terbang"
+--          for unrendered map / void safety + stream loading
+--          + After Summit (7418.5, 1907.5, -9006.7), TP to red portal/zone
 --          (7509.9, 1928.0, -9454.5) to trigger return to Basecamp & loop
 --          + AUTO SCALE UI SESUAI UKURAN LAYAR / SPLIT SCREEN
 --          + SAFER SUMMIT PACING TO REDUCE ERROR 267 KICKS
@@ -22,6 +24,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local VirtualUser = game:GetService("VirtualUser")
 local CoreGui = game:GetService("CoreGui")
 local UIS = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
 local TeleportService = game:GetService("TeleportService")
 local Stats = game:GetService("Stats")
 local Lighting = game:GetService("Lighting")
@@ -229,6 +232,8 @@ end)
 
 -- GLOBAL STATES
 getgenv().AutoSummitRunning = false
+getgenv().SummitFlyEnabled = true
+getgenv().SummitFlySpeed = 160
 getgenv().HighJumpRunning = false
 getgenv().JumpPowerValue = 100
 
@@ -692,7 +697,7 @@ local function AddToggle(parent, text, callback, initialValue)
 end
 
 ----------------------------------------------------
--- 1. SUMMIT PAGE (SAFER PACING TO PREVENT ERROR 267)
+-- 1. SUMMIT PAGE (SAFER PACING + FLY / STREAM MODE)
 ----------------------------------------------------
 local SummitPage = pages["Summit"]
 
@@ -766,7 +771,48 @@ local function ApplyCFrameClean(hrp, targetCF)
 	end)
 end
 
-local function ForceTeleportCFrame(targetCF, retries, loopId)
+local function RequestMapStreamAround(pos, radius)
+	pcall(function()
+		if LocalPlayer and LocalPlayer.RequestStreamAroundAsync then
+			LocalPlayer:RequestStreamAroundAsync(pos, radius or 8)
+		end
+	end)
+end
+
+local function FlyStepToCFrame(targetCF, loopId)
+	local flySpeed = math.max(tonumber(getgenv().SummitFlySpeed) or 160, 25)
+	RequestMapStreamAround(targetCF.Position, 8)
+
+	while getgenv().AutoSummitRunning and (not loopId or getgenv().SummitLoopId == loopId) do
+		local _, _, hrp = GetLiveCharacterParts()
+		if not hrp then
+			task.wait(0.15)
+			continue
+		end
+
+		local delta = targetCF.Position - hrp.Position
+		local dist = delta.Magnitude
+		if dist <= 6 then
+			ApplyCFrameClean(hrp, targetCF)
+			return true
+		end
+
+		local dt = RunService.Heartbeat:Wait()
+		local stepDist = math.min(dist, flySpeed * math.min(dt, 0.1))
+		local nextPos = hrp.Position + (delta.Unit * stepDist)
+		if dist > 45 then
+			RequestMapStreamAround(nextPos, 6)
+		end
+		ApplyCFrameClean(hrp, CFrame.new(nextPos, targetCF.Position))
+	end
+	return false
+end
+
+local function MoveToSummitPoint(targetCF, retries, loopId)
+	if getgenv().SummitFlyEnabled then
+		return FlyStepToCFrame(targetCF, loopId)
+	end
+
 	retries = retries or 4
 	for _ = 1, retries do
 		if loopId and (not getgenv().AutoSummitRunning or getgenv().SummitLoopId ~= loopId) then
@@ -829,6 +875,10 @@ AddToggle(SummitPage, "Auto Summit Loop (Safe Paced TP)", function(v)
 	end
 end)
 
+AddToggle(SummitPage, "✈️ Mode Terbang saat Auto Summit (Map Belum Render)", function(v)
+	getgenv().SummitFlyEnabled = v
+end, true)
+
 local function AddSummitBox(placeholder, default, onChange)
 	local box = Instance.new("TextBox")
 	box.Parent = SummitPage
@@ -851,6 +901,7 @@ local function AddSummitBox(placeholder, default, onChange)
 	end)
 end
 
+AddSummitBox("Kecepatan Terbang Summit (Cth: 160)", 160, function(n) getgenv().SummitFlySpeed = math.max(n, 25) end)
 AddSummitBox("Tinggi di titik Tengah (Cth: 6)", 6, function(n) getgenv().SummitHeight = n end)
 AddSummitBox("Tinggi di titik Cp (Cth: 1.5)", 1.5, function(n) getgenv().SummitCpHeight = n end)
 AddToggle(SummitPage, "Pakai Remote Checkpoint (opsional)", function(v) getgenv().SummitUseRemote = v end)
@@ -862,9 +913,7 @@ local function TouchCheckpointSafe(cpNumber, approxCF, loopId)
 
 	local part = FindCheckpointPartCached(cpNumber, approxCF)
 	if not part then
-		pcall(function()
-			LocalPlayer:RequestStreamAroundAsync(approxCF.Position, 6)
-		end)
+		RequestMapStreamAround(approxCF.Position, 6)
 		task.wait(0.1)
 		part = FindCheckpointPartCached(cpNumber, approxCF)
 	end
@@ -942,7 +991,7 @@ task.spawn(function()
 					local height = cpIndex and cpHeight or midHeight
 					local destCF = point[2] + Vector3.new(0, height, 0)
 
-					ApplyCFrameClean(hrp, destCF)
+					MoveToSummitPoint(destCF, 4, myLoopId)
 
 					if cpIndex then
 						local cpNum = tonumber(cpIndex)
@@ -988,20 +1037,15 @@ task.spawn(function()
 				SetPlatformStand(false)
 				task.wait(0.4)
 
-				-- 1. TP ke titik Summit setelah Cp20 (7418.5, 1907.5, -9006.7)
+				-- 1. Terbang / TP ke titik Summit setelah Cp20 (7418.5, 1907.5, -9006.7)
 				if getgenv().AutoSummitRunning and getgenv().SummitLoopId == myLoopId then
-					pcall(function()
-						LocalPlayer:RequestStreamAroundAsync(SummitFinalCFrame.Position, 8)
-					end)
-					ForceTeleportCFrame(SummitFinalCFrame + Vector3.new(0, 2, 0), 4, myLoopId)
+					MoveToSummitPoint(SummitFinalCFrame + Vector3.new(0, 2, 0), 4, myLoopId)
 					task.wait(1.5)
 				end
 
-				-- 2. TP ke zona portal merah (7509.9, 1928.0, -9454.5) agar balik ke Basecamp
+				-- 2. Terbang / TP ke zona portal merah (7509.9, 1928.0, -9454.5) agar balik ke Basecamp
 				if getgenv().AutoSummitRunning and getgenv().SummitLoopId == myLoopId then
-					pcall(function()
-						LocalPlayer:RequestStreamAroundAsync(SummitRedPortalCFrame.Position, 8)
-					end)
+					MoveToSummitPoint(SummitRedPortalCFrame + Vector3.new(0, 1.5, 0), 4, myLoopId)
 					for _ = 1, 5 do
 						if not getgenv().AutoSummitRunning or getgenv().SummitLoopId ~= myLoopId then break end
 						local _, _, hrp = GetLiveCharacterParts()
