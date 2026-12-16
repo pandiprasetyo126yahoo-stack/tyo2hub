@@ -1,7 +1,7 @@
 -- ==============================================================================
 -- TYO HUB V3 (AEMEATH WUTHERING WAVES EDITION) | NO-KEY & MULTI-DEVICE
 -- MAP: MOUNT SOREYA UPDATE (EXTREME POTATO & MINIMAL RENDER DISTANCE)
--- UPDATED: Auto Summit now FLIES smoothly across Cp1 -> Cp20 (no PlatformStand),
+-- UPDATED: Auto Summit FLIES across Cp1 -> Cp20 (no PlatformStand),
 --          then TP to Summit (7418.5, 1907.5, -9006.7) -> Red Portal
 --          (7509.9, 1928.0, -9454.5) to return to Basecamp & loop
 --          + AUTO SCALE UI SESUAI UKURAN LAYAR / SPLIT SCREEN
@@ -716,7 +716,7 @@ getgenv().SummitFlySpeed = 140
 getgenv().SummitLoopId = getgenv().SummitLoopId or 0
 
 local SummitPoints = {
-	{"Cp1", CFrame.new(16, 353.1, -268.2)},
+	{"Cp1", CFrame.new(16.0, 353.1, -268.2)},
 	{"Cp2", CFrame.new(93.9, 349.9, 707.5)},
 	{"Cp3", CFrame.new(750.6, 401.9, -743.6)},
 	{"Cp4", CFrame.new(1418.7, 538.4, -755.4)},
@@ -728,7 +728,7 @@ local SummitPoints = {
 	{"Cp10", CFrame.new(3055.7, 768.1, -3686.2)},
 	{"Cp11", CFrame.new(4037.9, 776.3, -3392.7)},
 	{"Cp12", CFrame.new(4931.5, 763.1, -4153.3)},
-	{"Cp13", CFrame.new(4632.4, 909.1, -5156.3)},
+	{"Cp13", CFrame.new(4632.4, 909.1, -5157.5)},
 	{"Cp14", CFrame.new(4915.0, 995.6, -5920.2)},
 	{"Cp15", CFrame.new(5707.3, 1119.2, -5922.3)},
 	{"Cp16", CFrame.new(6710.6, 1137.9, -5909.0)},
@@ -833,14 +833,14 @@ local function FlyToCFrame(targetCF, speed, loopId)
 		local toTarget = targetCF.Position - hrp.Position
 		local dist = toTarget.Magnitude
 
-		if dist <= 6 then
+		if dist <= 3.5 then
 			ApplyCFrameClean(hrp, targetCF)
 			reached = true
 			break
 		end
 
 		local dir = toTarget.Unit
-		local currentSpeed = math.min(speed, math.max(25, dist * 5))
+		local currentSpeed = math.min(speed, math.max(35, dist * 6))
 		bv.Velocity = dir * currentSpeed
 		hrp.AssemblyAngularVelocity = Vector3.zero
 
@@ -857,6 +857,9 @@ local function FlyToCFrame(targetCF, speed, loopId)
 		noclipConn:Disconnect()
 	end
 	StopFlyVelocity(hrp)
+	if reached and hrp and hrp.Parent then
+		ApplyCFrameClean(hrp, targetCF)
+	end
 	return reached
 end
 
